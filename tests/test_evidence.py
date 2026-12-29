@@ -151,6 +151,16 @@ class PathParsingTest(unittest.TestCase):
         self.assertEqual(parse_nul_paths(b"../fora\x00"),
                          ["__path_invalido__"])
 
+    def test_literal_edge_spaces_are_part_of_filename(self):
+        # REV-006: strip faria " .orchestrator/review.json" passar
+        # pelo arquivo de review; espaço literal não casa.
+        self.assertEqual(
+            normalize_repo_path(" .orchestrator/review.json"),
+            " .orchestrator/review.json")
+        self.assertEqual(
+            parse_nul_paths(b" .orchestrator/review.json\x00"),
+            [" .orchestrator/review.json"])
+
 
 class GitHubVerifierTest(unittest.TestCase):
     def _verifier(self, responses):
@@ -185,6 +195,40 @@ class GitHubVerifierTest(unittest.TestCase):
         v = self._verifier({"/check-runs": (200, body)})
         self.assertEqual(v.check_conclusions(HEAD),
                          {"verify": "success", "lint": None})
+
+    def test_check_conclusions_paginates_and_uses_timestamp(self):
+        # REV-002: rerun na página 2 e timestamp manda sobre id.
+        page1 = {"total_count": 102, "check_runs": [
+            {"id": 999, "name": "verify", "conclusion": "failure",
+             "completed_at": "2026-12-29T01:00:00Z"},
+        ] + [{"id": i, "name": f"c{i}", "conclusion": "success"}
+             for i in range(99)]}
+        page2 = {"total_count": 102, "check_runs": [
+            {"id": 5, "name": "verify", "conclusion": "success",
+             "completed_at": "2026-12-29T02:00:00Z"},
+            {"id": 6, "name": "lint", "conclusion": "success"},
+        ]}
+
+        def opener(url, headers):
+            return 200, page2 if "page=2" in url else page1
+
+        v = GitHubEvidenceVerifier("o/r", "tok", opener=opener)
+        conclusions = v.check_conclusions(HEAD)
+        self.assertEqual(conclusions["verify"], "success")
+        self.assertEqual(conclusions["lint"], "success")
+
+    def test_resolve_commit_rejects_non_hex_without_calling_api(self):
+        calls = []
+
+        def opener(url, headers):
+            calls.append(url)
+            return 200, {"sha": HEAD}
+
+        v = GitHubEvidenceVerifier("o/r", "tok", opener=opener)
+        for bad in ("../issues/1", "zzzzzzz", "abc", "", HEAD + "a"):
+            self.assertIsNone(v.resolve_commit(bad), bad)
+        self.assertEqual(calls, [])
+        self.assertEqual(v.resolve_commit(FIXED[:7]), HEAD)
 
     def test_no_token_or_repo_rejected(self):
         with self.assertRaises(EvidenceError):

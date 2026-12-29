@@ -131,7 +131,9 @@ evidência — nunca o relógio.
   independente. Sem P0, nenhuma autonomia em repo algum.
 - **P1 — Núcleo operável**: estados de falha (#11, prioridade
   alta), loader/schema do `orchestrator.yml` consumido pelo código
-  (perfil hoje é decorativo), dívidas baratas do núcleo, este ADR,
+  (perfil hoje só tem `verify.required_checks` consumido pelo CI
+  neste PR; o resto segue decorativo até o loader), dívidas
+  baratas do núcleo, este ADR,
   distribuição (LICENSE, `pyproject`, pins).
 - **P2 — Walking skeleton supervisionado**: espinha mínima ponta a
   ponta no próprio ai-orchestrator (CLI de missão, cliente GitHub,

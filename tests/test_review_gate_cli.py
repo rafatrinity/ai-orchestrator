@@ -69,7 +69,7 @@ class ReviewGateCliTest(unittest.TestCase):
         self.assertIn("REV-001", result.stderr)
 
     def test_unapproved_verdict_blocks(self):
-        self._write(dict(VALID, verdict="CHANGES_REQUESTED"))
+        self.path.write_text(json.dumps(dict(VALID, verdict="CHANGES_REQUESTED")), encoding="utf-8")
         result = run_cli(self.path)
         self.assertEqual(result.returncode, 1)
 
@@ -210,6 +210,22 @@ class ReviewGateEvidenceCliTest(unittest.TestCase):
              "--changed-since-review-file", str(diff)],
             cwd=self.tmp.name, capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 1)
+
+    def test_failed_gate_does_not_consume_round(self):
+        # REV-001 (PR #22): execução reprovada não grava rodada
+        # append-only; a correção no mesmo round/outro SHA passa.
+        db = str(Path(self.tmp.name) / "state.sqlite3")
+        args = ("--ci-green", "true", "--state-db", db,
+                "--github-repo", "o/r", "--pr-number", "13")
+        self.path.write_text(json.dumps(dict(VALID, verdict="CHANGES_REQUESTED")), encoding="utf-8")
+        self.assertEqual(self._run(*args).returncode, 1)
+        self.path.write_text(json.dumps(dict(VALID, head_sha="b" * 40)), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-m", "orchestrator.review_gate",
+             "--review", str(self.path), "--head-sha", "b" * 40,
+             *args],
+            cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_state_db_round_reset_blocks(self):
         db = str(Path(self.tmp.name) / "state.sqlite3")

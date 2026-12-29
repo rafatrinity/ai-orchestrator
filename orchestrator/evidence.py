@@ -4,7 +4,12 @@ O validador (``orchestrator.review``) confere forma; este módulo
 confere existência contra uma fonte externa injetável:
 
 - ``FIXED_IN_PR``: o commit existe, é ancestral do head real e os
-  checks exigidos estão verdes nele (CI depois da correção);
+  checks exigidos estão verdes nele (CI depois da correção). Em
+  push multi-commit o Actions roda no head, então ``commit_sha``
+  deve apontar um commit com check-runs próprios (normalmente o
+  head ou o commit da correção empurrado sozinho); commit
+  intermediário sem checks bloqueia, fail-closed. Só check-runs
+  contam — legacy commit statuses não são consultados;
 - ``DEFERRED_TO_ISSUE``: a issue existe (e é issue, não PR);
 - ``docs_sync=SYNCED``: conferido contra o diff — diff com código/
   configuração sem nenhum arquivo de documentação bloqueia;
@@ -25,6 +30,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Protocol
@@ -68,7 +74,9 @@ def normalize_repo_path(path: str) -> str | None:
     """
     if not isinstance(path, str) or not path.strip():
         return None
-    normalized = posixpath.normpath(path.strip().replace("\\", "/"))
+    # Sem strip: espaço literal na ponta é parte do nome do arquivo
+    # (path NUL); " .orchestrator/review.json" não é o review.
+    normalized = posixpath.normpath(path.replace("\\", "/"))
     if (
         normalized in (".", "..")
         or normalized.startswith("../")
@@ -246,6 +254,10 @@ class GitHubEvidenceVerifier:
         return self._opener(f"{self._api_base}/repos/{self._repo}{path}", headers)
 
     def resolve_commit(self, sha: str) -> str | None:
+        # Defense-in-depth: não interpolar entrada não-hex na URL,
+        # mesmo que o schema do review já valide o formato.
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+            return None
         status, body = self._get(f"/commits/{sha}")
         if status == 404:
             return None
@@ -275,14 +287,35 @@ class GitHubEvidenceVerifier:
         return "pull_request" not in body
 
     def check_conclusions(self, sha: str) -> dict[str, str | None]:
-        status, body = self._get(f"/commits/{sha}/check-runs?per_page=100")
-        if status != 200 or not isinstance(body, dict):
-            raise EvidenceError(f"resposta inesperada nos check-runs de {sha}")
-        latest: dict[str, tuple[int, str | None]] = {}
-        for run in body.get("check_runs", []):
-            if not isinstance(run, dict) or not run.get("name"):
-                continue
-            run_id = run.get("id") or 0
-            if run["name"] not in latest or run_id > latest[run["name"]][0]:
-                latest[run["name"]] = (run_id, run.get("conclusion"))
+        # Paginação completa: >100 check-runs não pode truncar o
+        # check exigido nem um rerun mais novo. "Mais recente" por
+        # timestamp (completed/started), id como desempate. Legacy
+        # commit statuses ficam fora (documentado no módulo).
+        latest: dict[str, tuple[tuple[str, int], str | None]] = {}
+        seen = 0
+        for page in range(1, 101):
+            status, body = self._get(
+                f"/commits/{sha}/check-runs?per_page=100&page={page}")
+            if status != 200 or not isinstance(body, dict):
+                raise EvidenceError(
+                    f"resposta inesperada nos check-runs de {sha}")
+            runs = body.get("check_runs", [])
+            if not isinstance(runs, list):
+                raise EvidenceError(
+                    f"resposta inesperada nos check-runs de {sha}")
+            for run in runs:
+                if not isinstance(run, dict) or not run.get("name"):
+                    continue
+                stamp = run.get("completed_at") or run.get("started_at") or ""
+                key = (stamp if isinstance(stamp, str) else "",
+                       run.get("id") or 0)
+                if run["name"] not in latest or key > latest[run["name"]][0]:
+                    latest[run["name"]] = (key, run.get("conclusion"))
+            seen += len(runs)
+            total = body.get("total_count")
+            if len(runs) < 100 or (isinstance(total, int) and seen >= total):
+                break
+        else:
+            raise EvidenceError(
+                f"check-runs de {sha} excedem 100 páginas; fail-closed")
         return {name: conclusion for name, (_, conclusion) in latest.items()}

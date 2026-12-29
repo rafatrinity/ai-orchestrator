@@ -30,6 +30,9 @@ Evidência (issue #15, fatia 1 — existência, não proveniência):
 - ``--state-db`` + ``--github-repo`` + ``--pr-number``: o ``round``
   declarado é conferido/registrado no store (monotônico por
   repo+PR+SHA); reset ou mesma rodada com outro SHA bloqueia.
+  Execução reprovada **não** grava rodada: o registro append-only
+  só acontece com o gate fechado, senão uma falha transitória
+  consumiria/travaria a rodada para a correção seguinte.
 
 Arquivo ausente, JSON inválido, review inválido, head divergente,
 evidência falsa/ausente ou CI não confirmado encerram com código 1
@@ -235,7 +238,10 @@ def main(argv: list[str] | None = None) -> int:
                 "--state-db exige --github-repo e --pr-number para "
                 "vincular o round; fail-closed"
             )
-        elif isinstance(review, dict):
+        elif isinstance(review, dict) and not reasons:
+            # Só gate fechado consome rodada (REV-001 do PR #22):
+            # gravar em execução reprovada travaria (repo, PR, round)
+            # append-only e bloquearia correção no mesmo round.
             from .store import Store, StoreError
 
             try:
