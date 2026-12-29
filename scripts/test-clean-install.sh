@@ -12,8 +12,13 @@ trap 'rm -rf "$TMP"' EXIT
 python3 -m venv "$TMP/venv"
 "$TMP/venv/bin/python" -m pip install --disable-pip-version-check -q "$ROOT"
 cd "$TMP"
-"$TMP/venv/bin/ai-orchestrator-review-gate" --help > /dev/null
+"$TMP/venv/bin/ai-orchestrator-review-gate" --help > "$TMP/help.txt"
+grep -q "usage:" "$TMP/help.txt"
 "$TMP/venv/bin/ai-orchestrator-profile" "$ROOT/orchestrator.yml"
-"$TMP/venv/bin/python" -c \
-  "import orchestrator; print('ai-orchestrator', orchestrator.__version__)"
+"$TMP/venv/bin/python" - <<'PYEOF'
+import importlib.metadata
+import orchestrator
+assert importlib.metadata.version("ai-orchestrator") == orchestrator.__version__
+print("ai-orchestrator", orchestrator.__version__)
+PYEOF
 echo "clean install OK"

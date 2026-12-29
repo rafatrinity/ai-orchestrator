@@ -25,8 +25,13 @@ def _pyproject() -> dict:
 
 class DistributionTest(unittest.TestCase):
     def test_version_matches_package(self):
-        self.assertEqual(_pyproject()["project"]["version"],
-                         orchestrator.__version__)
+        project = _pyproject()["project"]
+        self.assertIn("version", project["dynamic"])
+        self.assertNotIn("version", project)
+        self.assertEqual(
+            _pyproject()["tool"]["setuptools"]["dynamic"]["version"],
+            {"attr": "orchestrator.__version__"})
+        self.assertRegex(orchestrator.__version__, r"^\d+\.\d+\.\d+$")
 
     def test_entrypoints_are_real_callables(self):
         scripts = _pyproject()["project"]["scripts"]
