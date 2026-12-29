@@ -783,6 +783,34 @@ class GovernanceIntegrityTest(unittest.TestCase):
             self.assertEqual(content, "VALUE = 9\n")
         self.assertFalse(marker.exists())
 
+    def test_sync_back_never_writes_through_symlink(self):
+        # REV-001 rodada 2: symlink da base p/ governança e p/
+        # scripts/verify.sh; verify substitui os links por arquivos no
+        # sandbox. Sync-back não pode escrever ATRAVÉS do link
+        # no worktree do host (guard já passou nesse ponto).
+        (self.repo / "atalho").symlink_to("AGENTS.md")
+        (self.repo / "cfg").symlink_to("scripts/verify.sh")
+        commit_all(self.repo, "symlinks base")
+        profile = load_profile(ROOT / "orchestrator.yml")
+        object.__setattr__(
+            profile, "verify_command",
+            "rm atalho cfg; echo hack > atalho; echo hack > cfg; "
+            "echo ok")
+        with Sandbox(self.repo, profile,
+                     base_sha=head(self.repo)) as box:
+            result = box.run_verify()
+            self.assertEqual(result["exit_code"], 0, result["log_tail"])
+            self.assertEqual((box.worktree / "AGENTS.md").read_text(),
+                             "# regras\n")
+            self.assertIn(
+                "import hello",
+                (box.worktree / "scripts" / "verify.sh").read_text())
+            # Links viraram arquivos regulares com o conteúdo novo.
+            self.assertFalse((box.worktree / "atalho").is_symlink())
+            self.assertEqual((box.worktree / "atalho").read_text(),
+                             "hack\n")
+            self.assertFalse((box.worktree / "cfg").is_symlink())
+
     def test_base_sha_required_no_copytree_fallback(self):
         with self.assertRaises(HarnessError):
             with Sandbox(self.repo, self.profile, base_sha="0" * 40):

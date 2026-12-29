@@ -292,7 +292,12 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     Sync-back do sandbox valida governança contra o seed antes de
     espelhar — verify que modifica/apaga/cria governança não
     sincroniza nada de volta (`ORCH_GOVERNANCE_SYNC_DENIED`), e
-    verify/commit recusam governança divergente da `base_sha`.
+    verify/commit recusam governança divergente da `base_sha`;
+    sync nunca escreve através de symlink do destino (link é
+    removido e recriado, abertura `O_NOFOLLOW` — arquivo que
+    substitui symlink p/ governança no sandbox não escreve nela
+    no host depois do guard) e symlink de diretório dentro de
+    governança entra no snapshot comparado.
     Git do harness é plumbing isolado: worktree `--no-checkout`
     populado por `ls-tree`/`cat-file` da base (sem smudge filter,
     sem post-checkout hook, sem copytree), commit por
@@ -302,14 +307,19 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     Missão só avança com issue completa (`get_issue` fail-closed:
     number/state/title/body conferidos antes de adquirir canal —
     falha não chama adaptador nem consome orçamento) e com
-    `base_sha` remota fixada na criação, reconferida antes de
-    autor/PR/review/gate: base movida bloqueia com notificação
+    `base_sha` remota fixada na criação, reconferida antes e
+    depois de cada efeito externo de autor/PR/review/gate e
+    contra o `base_sha` capturado pelo GitHub no PR (TOCTOU
+    entre conferir a branch e abrir o PR/comentar não transiciona
+    sobre base movida): base movida bloqueia com notificação
     (rebase+reteste ou escalação humana, nunca gate sobre diff
     velho). Lock por missão com fencing token monotônico (store
-    schema v7, tombstone sem reset): dois executores não executam
-    a mesma missão e escrita de executor obsoleto — save,
-    transição e checkpoint de review — é recusada na mesma
-    transação da escrita.
+    schema v7, tombstone sem reset) e heartbeat de renovação
+    durante chamada longa/efeito externo: TTL não vence no meio
+    p/ outro executor assumir, takeover detectado recusa escrita
+    e efeito seguinte, fence é conferido antes de cada efeito
+    externo e escrita de executor obsoleto — save, transição e
+    checkpoint de review — é recusada na mesma transação.
 
 ## Autonomia e merge (estado atual)
 

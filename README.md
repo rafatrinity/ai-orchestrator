@@ -134,9 +134,10 @@ CPU/memória, watchdog do namespace PID inteiro — descendente
 descendente sobrevive ao verify — e quota agregada RÍGIDA de
 armazenamento/inodes: `/work` + `/tmp` subdirs do mesmo tmpfs
 `size=` + `nr_inodes=` via unshare, ENOSPC no kernel sem janela
-de poll, sync-back limitado pela quota e com guard de
-governança: verify que toca governança não sincroniza nada de
-volta); worktree nasce `--no-checkout` da `base_sha` fixada da
+de poll, sync-back limitado pela quota, com guard de
+governança e sem escrever através de symlink do destino —
+verify que toca governança não sincroniza nada de volta);
+worktree nasce `--no-checkout` da `base_sha` fixada da
 missão, populado e commitado por plumbing git sem hooks/filtros
 (#32/#33);
 sem bubblewrap, `run_verify` recusa
@@ -168,10 +169,12 @@ merge/aprovação no cliente. O gate da missão aplica sempre
 allowlist — só `success`; `neutral`/`skipped`/desconhecido
 bloqueiam (#30/#31). Integridade pré-missão (#33): issue
 completa ou nada (`get_issue` fail-closed antes de adquirir
-canal), `base_sha` remota fixada na criação e reconferida antes
-de autor/PR/review/gate (base movida bloqueia), lock por missão
-com fencing token monotônico (dois executores não executam;
-escrita obsoleta é recusada). Revisor ainda fake trava o gate: a
+canal), `base_sha` remota fixada na criação, reconferida antes
+e depois de cada efeito externo e contra o `base_sha` do PR
+(base movida no meio bloqueia, sem transição), lock por missão
+com fencing token monotônico e heartbeat de renovação durante
+chamada longa (dois executores não executam; takeover/escrita
+obsoleta é recusado antes do efeito seguinte). Revisor ainda fake trava o gate: a
 missão escala em vez de fingir aprovação.
 
 ```bash

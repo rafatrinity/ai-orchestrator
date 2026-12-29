@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import re
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -211,7 +212,10 @@ class FakeGitHubClient:
                                     for pr in self.prs.values()]) + 1
             self.prs[key] = {"number": number, "branch": branch,
                              "base": base, "title": title, "body": body,
-                             "state": "open"}
+                             "state": "open",
+                             "base_sha": self.branch_sha(repo, base)}
+        # Como o GitHub: base_sha do PR acompanha a branch base.
+        self.prs[key]["base_sha"] = self.branch_sha(repo, base)
         return dict(self.prs[key])
 
     def comment_once(self, repo, number, marker, body):
@@ -330,6 +334,14 @@ class MissionRunner:
     lock_ttl_seconds: float = 1800.0
     _held_locks: dict[str, int] = field(default_factory=dict, repr=False)
     _lock_depth: dict[str, int] = field(default_factory=dict, repr=False)
+    # REV-002 rodada 2: heartbeat renova o lock durante chamada
+    # longa do adaptador/efeito externo; sem ele o TTL vencia no
+    # meio, outro executor assumia (takeover) e os dois produziam
+    # efeitos. _lock_lost marca takeover detectado: escrita e
+    # efeito externo seguintes são recusados pelo fence.
+    _lock_heartbeats: dict[str, tuple] = field(
+        default_factory=dict, repr=False)
+    _lock_lost: set[str] = field(default_factory=set, repr=False)
 
     # -- criação/inspeção --------------------------------------------
 
@@ -360,15 +372,66 @@ class MissionRunner:
             return
         self._held_locks[task_id] = token
         self._lock_depth[task_id] = 1
+        self._lock_lost.discard(task_id)
+        self._start_heartbeat(task_id, token)
         try:
             yield True
         finally:
+            self._stop_heartbeat(task_id)
             self._held_locks.pop(task_id, None)
             self._lock_depth.pop(task_id, None)
+            self._lock_lost.discard(task_id)
             self.store.release_fenced_lock(
                 f"mission:{task_id}", self.executor_id, token)
 
+    def _start_heartbeat(self, task_id: str, token: int) -> None:
+        if str(self.store.path) == ":memory:":
+            return  # conexão separada não enxergaria o lock
+        stop = threading.Event()
+        interval = max(0.01, min(self.lock_ttl_seconds / 3.0, 30.0))
+
+        def beat() -> None:
+            # Store próprio na thread: conexão SQLite não é
+            # compartilhada entre threads; o DB é o mesmo arquivo
+            # e BEGIN IMMEDIATE serializa com o executor.
+            try:
+                store = Store(self.store.path)
+            except Exception:
+                self._lock_lost.add(task_id)
+                return
+            try:
+                while not stop.wait(interval):
+                    try:
+                        renewed = store.acquire_fenced_lock(
+                            f"mission:{task_id}", self.executor_id,
+                            ttl_seconds=self.lock_ttl_seconds,
+                            now=self.clock())
+                    except Exception:
+                        continue  # transitório: próximo beat tenta
+                    if renewed != token:
+                        self._lock_lost.add(task_id)
+                        return
+            finally:
+                store.close()
+
+        thread = threading.Thread(
+            target=beat, daemon=True,
+            name=f"mission-lock-{task_id}")
+        self._lock_heartbeats[task_id] = (stop, thread)
+        thread.start()
+
+    def _stop_heartbeat(self, task_id: str) -> None:
+        entry = self._lock_heartbeats.pop(task_id, None)
+        if entry is not None:
+            stop, thread = entry
+            stop.set()
+            thread.join(timeout=5.0)
+
     def _fence(self, task_id: str) -> tuple[str, str, int]:
+        if task_id in self._lock_lost:
+            raise FencingError(
+                f"fencing obsoleto p/ mission:{task_id}: takeover "
+                "detectado pelo heartbeat; escrita/efeito recusado")
         token = self._held_locks.get(task_id)
         if token is None:
             raise MissionError(
@@ -788,22 +851,49 @@ class MissionRunner:
         return self._author_effects(task_id, data, pending)
 
     def _author_effects(self, task_id, data, pending):
+        # REV-002/003: fence + base conferidos antes de CADA
+        # efeito externo e de novo depois — takeover/base movida
+        # no meio não produz efeito seguinte nem transição.
         moved = self._base_moved_reason(data)
         if moved:
             return self._blocked(task_id, data, moved, notify=True)
         repo = self.profile.repository
         issue_number = self.store.get_mission(task_id)["issue_number"]
+        self._assert_fence(task_id)
         self.github.ensure_branch(repo, data["branch"],
                                   pending["head_sha"])
+        self._assert_fence(task_id)
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         pr = self.github.ensure_pr(
             repo, data["branch"], self.profile.default_branch,
             f"Missão {task_id}: issue #{issue_number}",
             f"Refs #{issue_number}\n\n{pending['summary']}")
+        self._assert_fence(task_id)
+        if pr.get("base_sha") != data.get("base_sha"):
+            # Base moveu entre a conferência e a abertura do PR:
+            # o SHA capturado pelo GitHub no PR é a prova.
+            return self._blocked(
+                task_id, data,
+                f"base {self.profile.default_branch} moveu durante "
+                f"a abertura do PR (fixada "
+                f"{str(data.get('base_sha'))[:12]}, PR em "
+                f"{str(pr.get('base_sha'))[:12]}); exige rebase+"
+                "reteste ou escalação humana", notify=True)
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
+        self._assert_fence(task_id)
         self.github.comment_once(
             repo, pr["number"],
             f"mission:{task_id}:author:{pending['round']}",
             f"Autor {pending['author_family']} rodada "
             f"{pending['round']}: {pending['summary']}")
+        self._assert_fence(task_id)
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         if self.after_external:
             self.after_external("author_pr")
         data.update(pr_number=pr["number"], head_sha=pending["head_sha"],
@@ -845,6 +935,9 @@ class MissionRunner:
                 self._transition(task_id, TaskState.IN_PROGRESS)
                 return self._blocked(task_id, data, reason, retryable=True)
             return self._blocked(task_id, data, reason)
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         # Transição CI_PENDING consumiu o checkpoint do autor; se a
         # limpeza pós-transição foi interrompida, limpa aqui.
         data["pending_author"] = None
@@ -1085,6 +1178,12 @@ class MissionRunner:
                     "diff do PR indisponível p/ conferir "
                     f"docs_sync: {type(exc).__name__}; fail-closed")
         reasons.extend(docs_sync_reasons(review, changed))
+        # REV-003: evidência/diff são chamadas de rede; base que
+        # moveu durante elas não grava checkpoint de gate.
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
+        self._assert_fence(task_id)
         gate = GateResult(allowed=gate.allowed and not reasons,
                           reasons=reasons)
         pending = {"round": data["round"], "head_sha": data["head_sha"],
@@ -1123,12 +1222,20 @@ class MissionRunner:
                 task_id, data,
                 f"checkpoint aguardando CI verde atual: {reason}")
         review = pending["review"]
+        self._assert_fence(task_id)
         self.github.comment_once(
             self.profile.repository, data["pr_number"],
             f"mission:{task_id}:review:{pending['round']}",
             f"Review rodada {pending['round']}: {review['verdict']} "
             f"({pending['reviewer_family']}); "
             f"gate allowed={pending['gate_allowed']}")
+        self._assert_fence(task_id)
+        # REV-003: comentário é efeito de rede; base movida
+        # durante ele não transiciona p/ READY/ACTION — pending
+        # fica p/ retomada após rebase/decisão humana.
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         if self.after_external:
             self.after_external("review_comment")
         if pending.get("simulated") and not pending["gate_allowed"] \

@@ -274,6 +274,15 @@ class Sandbox:
                     snap[prefix] = ("other", None)
                 continue
             for dirpath, dirnames, filenames in os.walk(base):
+                for d in list(dirnames):
+                    if (Path(dirpath) / d).is_symlink():
+                        # Symlink de diretório dentro de governança
+                        # é governança: snapshot registra o link,
+                        # não some da comparação (REV-001).
+                        rel = (Path(dirpath) / d).relative_to(
+                            root).as_posix()
+                        snap[rel] = ("link", os.readlink(
+                            Path(dirpath) / d))
                 dirnames[:] = [d for d in dirnames
                                if not (Path(dirpath) / d).is_symlink()]
                 for name in filenames:
@@ -648,10 +657,28 @@ class Sandbox:
 import os, shutil, stat, sys
 src, dst = sys.argv[1], sys.argv[2]
 seen = set()
+def clear_target(target):
+    # REV-001 rodada 2: destino symlink NUNCA é seguido. Arquivo
+    # regular da origem sobre symlink do destino (ex.: atalho ->
+    # AGENTS.md ou -> .git/config da base, substituído no sandbox
+    # por arquivo) escrevia ATRAVÉS do link no host, depois do
+    # guard de governança. Remove o link e cria entrada nova.
+    if os.path.islink(target) or not os.path.lexists(target):
+        if os.path.islink(target):
+            os.unlink(target)
+    elif os.path.isdir(target):
+        shutil.rmtree(target)
+    elif not os.path.isfile(target):
+        os.unlink(target)
+def ensure_dir(ddir):
+    if os.path.islink(ddir) or (os.path.lexists(ddir)
+            and not os.path.isdir(ddir)):
+        os.unlink(ddir)
+    os.makedirs(ddir, exist_ok=True)
 stack = [(src, dst, "")]
 while stack:
     sdir, ddir, rel = stack.pop()
-    os.makedirs(ddir, exist_ok=True)
+    ensure_dir(ddir)
     with os.scandir(sdir) as entries:
         for e in entries:
             if not rel and e.name == ".git":
@@ -667,17 +694,14 @@ while stack:
                     continue
                 dest = os.path.normpath(
                     os.path.join(os.path.dirname(r), link))
-                if dest.startswith(".."):
+                if dest == ".." or dest.startswith("../"):
                     continue
                 if os.path.islink(target) and \
                         os.readlink(target) == link:
                     continue
+                clear_target(target)
                 if os.path.lexists(target):
-                    if os.path.isdir(target) and \
-                            not os.path.islink(target):
-                        shutil.rmtree(target)
-                    else:
-                        os.unlink(target)
+                    os.unlink(target)
                 os.symlink(link, target)
             elif e.is_dir(follow_symlinks=False):
                 if os.path.islink(target) or (
@@ -686,18 +710,24 @@ while stack:
                     os.unlink(target)
                 stack.append((e.path, target, r))
             elif e.is_file(follow_symlinks=False):
-                if os.path.isdir(target) and \
-                        not os.path.islink(target):
-                    shutil.rmtree(target)
+                clear_target(target)
+                # O_NOFOLLOW: mesmo se um symlink aparecer entre a
+                # limpeza e a abertura, a escrita falha em vez de
+                # seguir o link p/ fora do destino.
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT
+                             | os.O_TRUNC | os.O_NOFOLLOW, 0o666)
                 with open(e.path, "rb") as fin, \
-                        open(target, "wb") as fout:
+                        os.fdopen(fd, "wb") as fout:
                     shutil.copyfileobj(fin, fout, 262144)
-                shutil.copymode(e.path, target)
+                os.chmod(target, stat.S_IMODE(
+                    os.stat(e.path, follow_symlinks=False).st_mode))
             # especial (fifo/socket/device): não espelha
 # Remove do destino o que sumiu da origem (exceto .git).
 stack = [(dst, "")]
 while stack:
     ddir, rel = stack.pop()
+    if os.path.islink(ddir):
+        continue
     with os.scandir(ddir) as entries:
         for e in entries:
             if not rel and e.name == ".git":
@@ -740,6 +770,11 @@ while stack:
         " and not os.path.isdir(base)):\n"
         "            out[prefix] = ('other', None); continue\n"
         "        for dirpath, dirnames, filenames in os.walk(base):\n"
+        "            for d in list(dirnames):\n"
+        "                p = os.path.join(dirpath, d)\n"
+        "                if os.path.islink(p):\n"
+        "                    out[os.path.relpath(p, root)] ="
+        " ('link', os.readlink(p))\n"
         "            dirnames[:] = [d for d in dirnames if not"
         " os.path.islink(os.path.join(dirpath, d))]\n"
         "            for name in filenames:\n"

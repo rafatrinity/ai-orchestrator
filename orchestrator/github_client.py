@@ -475,7 +475,11 @@ class GitHubRealClient:
         return {"number": number, "branch": branch, "base": base,
                 "state": pr.get("state", "open"),
                 "html_url": pr.get("html_url"),
-                "head_sha": (pr.get("head") or {}).get("sha")}
+                "head_sha": (pr.get("head") or {}).get("sha"),
+                # REV-003: SHA da base capturado pelo GitHub no PR;
+                # missão confere contra a base fixada (TOCTOU entre
+                # conferir a branch e abrir o PR não fecha gate).
+                "base_sha": (pr.get("base") or {}).get("sha")}
 
     def ensure_pr(self, repo: str, branch: str, base: str,
                   title: str, body: str) -> dict[str, Any]:

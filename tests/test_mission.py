@@ -804,3 +804,86 @@ class MissionIntegrityTest(unittest.TestCase):
                 self.runner._transition(
                     "l2", __import__("orchestrator.states",
                                      fromlist=["TaskState"]).TaskState.CONSENSUS)
+
+
+class MissionLeaseBaseRaceTest(unittest.TestCase):
+    """Rodada 2 PR #35: heartbeat/takeover e TOCTOU da base."""
+
+    setUp = MissionTest.setUp
+    tearDown = MissionTest.tearDown
+
+    def test_heartbeat_renews_lock_during_long_author(self):
+        import time as _time
+        self.runner.clock = _time.time
+        self.runner.lock_ttl_seconds = 0.3
+        seen = {}
+
+        def make_slow(adapter):
+            original = adapter.author
+
+            def slow_author(ctx):
+                _time.sleep(0.9)  # > TTL: sem heartbeat, takeover
+                seen["takeover"] = self.store.acquire_fenced_lock(
+                    "mission:hb1", "outro-executor", ttl_seconds=60)
+                return original(ctx)
+            return slow_author
+
+        for adapter in self.adapters.values():
+            adapter.author = make_slow(adapter)
+        self.runner.create("hb1", REPO, 16)
+        result = self.runner.run("hb1", max_steps=4)
+        self.assertIsNone(seen["takeover"])
+        self.assertEqual(result["state"], "CI_PENDING")
+
+    def test_takeover_during_author_no_external_effects(self):
+        from orchestrator.store import FencingError
+        def make_hostile(adapter):
+            original = adapter.author
+
+            def hostile_author(ctx):
+                # Lock expira e outro executor assume no meio da
+                # chamada; ao voltar, fence recusa antes de PR.
+                self.store.acquire_fenced_lock(
+                    "mission:tk1", "novo-executor", ttl_seconds=60,
+                    now=1000.0 + self.runner.lock_ttl_seconds + 1)
+                return original(ctx)
+            return hostile_author
+
+        for adapter in self.adapters.values():
+            adapter.author = make_hostile(adapter)
+        self.runner.create("tk1", REPO, 16)
+        with self.assertRaises(FencingError):
+            self.runner.run("tk1", max_steps=4)
+        self.assertEqual(len(self.github.prs), 0)
+        self.assertEqual(len(self.github.comments), 0)
+
+    def test_base_moves_during_pr_creation_blocks(self):
+        original = self.github.ensure_pr
+
+        def moving_pr(repo, branch, base, title, body):
+            self.github.branch_shas[(repo, base)] = "f" * 40
+            return original(repo, branch, base, title, body)
+
+        self.github.ensure_pr = moving_pr
+        self.runner.create("bc1", REPO, 16)
+        result = self.runner.run("bc1", max_steps=4)
+        self.assertNotEqual(result["state"], "CI_PENDING")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertEqual(len(self.github.comments), 0)
+
+    def test_base_moves_during_review_comment_no_transition(self):
+        self.runner.create("bc2", REPO, 16)
+        result = self.runner.run("bc2", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        original = self.github.comment_once
+
+        def moving_comment(repo, number, marker, body):
+            out = original(repo, number, marker, body)
+            if ":review:" in marker:
+                self.github.branch_shas[(repo, "main")] = "e" * 40
+            return out
+
+        self.github.comment_once = moving_comment
+        result = self.runner.resume("bc2")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("base main moveu", result["blocked_reason"])
