@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8",
+  "head_sha": "98ca09abb4d02149626d9dd89334f3215c348cb2",
   "items": [
     {
       "id": "REV-001",
@@ -35,6 +35,16 @@
       "suggested_fix": "base+fence antes/depois de cada efeito, base_sha capturado no PR conferido contra o fixado, recheck após evidência/comentário antes de checkpoint/transição; testes base movendo na abertura do PR e no comentário de review",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8"
+    },
+    {
+      "id": "REV-004",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py _apply_review_checkpoint",
+      "description": "TOCTOU CI->comentário: base conferida antes do _ci_status (rede) e comment_once logo depois, sem reconferir — base movida durante a consulta de CI recebia comentário de review sobre diff velho",
+      "suggested_fix": "reconferir base após _ci_status e antes de comment_once; teste determinístico movendo a base na reconsulta de CI do checkpoint (pending_review gravado) sem comentário/transição; teste sync-back symlink de pai (pai->scripts substituído por dir no sandbox não escreve em scripts/verify.sh do host)",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "98ca09abb4d02149626d9dd89334f3215c348cb2"
     }
   ]
 }
