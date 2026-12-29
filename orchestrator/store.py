@@ -3,7 +3,8 @@
 Estado operacional (tarefas, eventos, runs, locks, registros de gate,
 estado de provedores/leases/orçamentos do gateway — schema v2;
 rodadas de review persistidas por PR — schema v3; reservas de
-orçamento/uso por canal — schema v4) vive
+orçamento/uso por canal — schema v4; missões do walking
+skeleton — schema v5) vive
 fora do repositório versionado: o caminho default é
 ``~/.local/state/ai-orchestrator/state.sqlite3`` (ou a variável de
 ambiente ``ORCHESTRATOR_STATE_DB``); testes passam um caminho tmp.
@@ -58,7 +59,7 @@ from .states import (
     transition as _check_transition,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -225,6 +226,14 @@ CREATE TABLE IF NOT EXISTS provider_usage (
 );
 CREATE INDEX IF NOT EXISTS provider_usage_channel_time
     ON provider_usage (channel_id, created_at);
+CREATE TABLE IF NOT EXISTS missions (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+    repo TEXT NOT NULL,
+    issue_number INTEGER NOT NULL CHECK (issue_number > 0),
+    data TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS task_budgets (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id),
     max_rounds INTEGER NOT NULL CHECK (max_rounds >= 0),
@@ -729,6 +738,121 @@ class Store:
             (repo, pr_number),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- missões (walking skeleton, issue #16) -------------------------
+
+    def save_mission(self, task_id: str, repo: str, issue_number: int,
+                     data: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
+        """Upsert do registro operacional da missão (JSON validado pelo runner)."""
+        if self.get_task(task_id) is None:
+            raise StoreError(f"tarefa inexistente: {task_id!r}")
+        if not isinstance(repo, str) or not repo.strip():
+            raise StoreError("repo da missão obrigatório")
+        if (not isinstance(issue_number, int) or isinstance(issue_number, bool)
+                or issue_number <= 0):
+            raise StoreError("issue_number deve ser inteiro positivo")
+        if not isinstance(data, dict):
+            raise StoreError("data da missão deve ser objeto")
+        ts = time.time() if now is None else now
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                "INSERT INTO missions (task_id, repo, issue_number, data,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(task_id) DO UPDATE SET repo=excluded.repo,"
+                " issue_number=excluded.issue_number, data=excluded.data,"
+                " updated_at=excluded.updated_at",
+                (task_id, repo, issue_number,
+                 json.dumps(data, sort_keys=True), ts, ts))
+        return self.get_mission(task_id)  # type: ignore[return-value]
+
+    def record_review_checkpoint(
+        self, task_id: str, repo: str, issue_number: int,
+        data: dict[str, Any], *, head_sha: str, gate: GateResult,
+        pr_number: int, round_no: int, now: float | None = None,
+    ) -> dict[str, Any]:
+        """Checkpoint de review atômico: missão + gate + rodada.
+
+        Uma única transação grava o ``pending_review`` da missão, o
+        registro de gate (com evento) e a rodada monotônica do PR.
+        Interromper depois disto e retomar reaplica o checkpoint sem
+        rechamar revisor, recobrar orçamento nem duplicar rodada;
+        interromper antes não grava nenhum dos três. Rodada já
+        registrada com mesmo SHA é idempotente; com outro SHA, ou
+        rodada menor que a máxima, é conflito e nada grava.
+        """
+        head = _require_head(head_sha, allow_none=False)
+        if head_sha != head or not _COMMIT_SHA.fullmatch(head):
+            raise StoreError("head_sha do checkpoint deve ser SHA completo")
+        if (not isinstance(pr_number, int) or isinstance(pr_number, bool)
+                or pr_number <= 0):
+            raise StoreError("pr_number deve ser inteiro positivo")
+        if (not isinstance(round_no, int) or isinstance(round_no, bool)
+                or not 1 <= round_no <= MAX_REVIEW_ROUNDS):
+            raise StoreError(
+                f"round deve ser inteiro entre 1 e {MAX_REVIEW_ROUNDS}")
+        if not isinstance(data, dict):
+            raise StoreError("data da missão deve ser objeto")
+        ts = time.time() if now is None else now
+        started = not self._conn.in_transaction
+        if started:
+            self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            task = self.get_task(task_id)
+            if task is None:
+                raise StoreError(f"tarefa inexistente: {task_id!r}")
+            rows = self._conn.execute(
+                "SELECT round, head_sha FROM review_rounds"
+                " WHERE repo = ? AND pr_number = ? ORDER BY round",
+                (repo, pr_number)).fetchall()
+            if rows and round_no < rows[-1]["round"]:
+                raise StoreError(
+                    f"round {round_no} menor que o registrado "
+                    f"({rows[-1]['round']}) para {repo}#{pr_number}")
+            for row in rows:
+                if row["round"] == round_no and row["head_sha"] != head:
+                    raise StoreError(
+                        f"rodada {round_no} de {repo}#{pr_number} já "
+                        f"registrada para outro SHA ({row['head_sha']})")
+            self._conn.execute(
+                "INSERT INTO missions (task_id, repo, issue_number, data,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(task_id) DO UPDATE SET repo=excluded.repo,"
+                " issue_number=excluded.issue_number, data=excluded.data,"
+                " updated_at=excluded.updated_at",
+                (task_id, repo, issue_number,
+                 json.dumps(data, sort_keys=True), ts, ts))
+            self._conn.execute(
+                "INSERT INTO gate_records (task_id, head_sha, allowed,"
+                " reasons, recorded_at) VALUES (?, ?, ?, ?, ?)",
+                (task_id, head, 1 if gate.allowed is True else 0,
+                 json.dumps(list(gate.reasons)), ts))
+            self._event(
+                task_id, None, "gate_recorded", task["state"],
+                task["state"], head, ts,
+                detail={"allowed": gate.allowed is True,
+                        "reasons": list(gate.reasons),
+                        "checkpoint": True})
+            if not any(r["round"] == round_no for r in rows):
+                self._conn.execute(
+                    "INSERT INTO review_rounds (repo, pr_number, round,"
+                    " head_sha, recorded_at) VALUES (?, ?, ?, ?, ?)",
+                    (repo, pr_number, round_no, head, ts))
+        except BaseException:
+            if started:
+                self._conn.rollback()
+            raise
+        if started:
+            self._conn.commit()
+        return self.get_mission(task_id)  # type: ignore[return-value]
+
+    def get_mission(self, task_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT task_id, repo, issue_number, data, created_at, updated_at"
+            " FROM missions WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            return None
+        out = dict(row); out["data"] = json.loads(out["data"]); return out
 
     # -- locks --------------------------------------------------------
 

@@ -95,8 +95,8 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     é decisão de Rafael, por repo, após gate de confiança e piloto.
 
 12. **Estados de falha e perfil consumido (issues #11/#17).**
-    `ESCALATED` (de `CONSENSUS`/`IN_REVIEW`/`WAITING_REVIEWER`/
-    `ACTION_REQUIRED`), `WAITING_AUTH` (reflexo na tarefa do
+    `ESCALATED` (de `CONSENSUS`/`IN_PROGRESS`/`RETEST`/`IN_REVIEW`/
+    `WAITING_REVIEWER`/`ACTION_REQUIRED`), `WAITING_AUTH` (reflexo na tarefa do
     `DEGRADED_AUTH` do canal; estacionar não consome rodada) e
     `CANCELLED` (terminal, de qualquer estado não terminal exceto
     `MERGED`) fazem parte da máquina. Retomada é restrita pela
@@ -139,6 +139,34 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `GPL-3.0-only` (sem "or later"). Branch nova não herda aprovação do
     `review.json` da `main`: declara `CHANGES_REQUESTED` honesto no
     primeiro commit (invariant 8).
+
+15. **Walking skeleton supervisionado (issue #16).** A espinha de
+    missão (`orchestrator/mission.py`) roda issue → autor → PR →
+    CI → revisor de família distinta → gate e para em
+    `READY_TO_MERGE` instruindo merge autorizado — nunca mergeia.
+    Efeitos externos são idempotentes por chave determinística
+    (branch/marker) e transições por `run_id` de passo; checkpoint
+    do autor é gravado antes dos efeitos, o bruto de review logo
+    após a chamada (antes de `record_outcome`/CI) e o de review é
+    atômico com gate+rodada no store — retomar após interrupção
+    não rechama adaptador, não recobra orçamento e não duplica
+    PR/comentário. CI vermelho limpa `pending_author` antes de
+    voltar a `IN_PROGRESS` (head reprovado não reaplica); CI não
+    verde com review em mãos aguarda no checkpoint bruto, sem
+    queimar a rodada. Rodada de review só é consumida em review
+    concluído (falha reconcilia `actual_rounds=0`); sem adaptador
+    ou com revisor da família do autor a reserva reconcilia a
+    zero; `WAITING_REVIEWER` exclui canais falhos da rodada;
+    exceção do adaptador vira `outcome=error` e o canal não é
+    reselecionado no mesmo papel+rodada. Lease do revisor vencida
+    na retomada — presente expirada ou já removida pelo cleanup —
+    reconcilia o orçamento ao efetivo de forma idempotente e
+    libera, sem rechamar; "inexistente" nunca é assumido como já
+    reconciliado. CI é reconsultado no head
+    antes do revisor e antes de fechar o gate. `head_sha` do `inspect` vem só da
+    tarefa no store. Fatia atual é fake
+    (`--fake` obrigatório); adaptador real/sandbox é a #4, sem
+    fingir proveniência nem autonomia.
 
 ## Autonomia e merge (estado atual)
 

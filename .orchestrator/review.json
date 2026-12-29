@@ -4,87 +4,167 @@
   "reviewer_family": "google",
   "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "6aa750d3a3fba3e8b44a45954eb9e214123d341c",
+  "head_sha": "a8456c9254d19efb96c018d3511794b1a9c63236",
   "items": [
     {
       "id": "REV-001",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "tests/test_distribution.py",
-      "description": "Nit original: teste anti pip-install solto no ci.yml era assertNotIn de string exata; outra forma solta passava",
-      "suggested_fix": "Regex sobre todo pip install do ci.yml exigindo alvo local . ou .[dev]",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "rodada só consumida em review concluído; falha actual_rounds=0",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
     {
       "id": "REV-002",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "orchestrator/profile.py",
-      "description": "Nit original: prog fixo orchestrator.profile fazia usage do entrypoint mostrar nome errado",
-      "suggested_fix": "Remover prog fixo; usage reflete a invocação (entrypoint ou -m)",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "sem adaptador reconcilia reserva a zero",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
     {
       "id": "REV-003",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "scripts/test-clean-install.sh",
-      "description": "Nit original: clean-install usava python3 fixo, ignorando o interpretador pinado do CI",
-      "suggested_fix": "PYTHON env no script (padrao python3) e CI passando PYTHON=python do setup-python",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "checkpoint autor antes dos efeitos; retomada sem rechamar/recobrar",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
     {
       "id": "REV-004",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "pyproject.toml",
-      "description": "Adjacente: versão duplicada pyproject/__version__ podia divergir",
-      "suggested_fix": "Versão dinâmica de fonte única orchestrator.__version__",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "checkpoint review/gate/rodada atômico no store",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
     {
       "id": "REV-005",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "scripts/test-clean-install.sh",
-      "description": "Adjacente: clean install não assertava saída do entrypoint nem versão instalada",
-      "suggested_fix": "grep usage + importlib.metadata == __version__",
+      "severity": "IMPROVEMENT",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "CI reconsultado no head antes do revisor e do gate",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
     {
       "id": "REV-006",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "tests/test_distribution.py",
-      "description": "Adjacente: teste de versão não travava fonte única",
-      "suggested_fix": "Assert dynamic version attr e formato semver",
+      "severity": "IMPROVEMENT",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "inspect head_sha fonte única: tarefa no store",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
     {
       "id": "REV-007",
       "severity": "IMPROVEMENT",
-      "category": "license",
-      "location": "LICENSE",
-      "description": "LICENSE GPL-3.0 decidida por Rafael em 2026-12-29; texto oficial, pyproject GPL-3.0-only, README/AGENTS/testes sincronizados",
-      "suggested_fix": "Adicionar LICENSE oficial e declarar no pyproject/docs",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "ESCALATED de IN_PROGRESS/RETEST com retomada segura",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "141496f7d1f21aac465c2e276461dc43f7d56940"
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
     {
       "id": "REV-008",
       "severity": "IMPROVEMENT",
-      "category": "process",
-      "location": "orchestrator/review.py",
-      "description": "Teto de rodadas 3->5 por decisão de Rafael 2026-12-29: nits+LICENSE tardia estouraram sem impasse; escalação continua",
-      "suggested_fix": "MAX_REVIEW_ROUNDS=5, perfil limitado pelo teto, ADR 0002 §8, testes round 4/5 ok e 6 rejeita",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "exceção do adaptador vira outcome=error e reroteia",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "6aa750d3a3fba3e8b44a45954eb9e214123d341c"
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
+    },
+    {
+      "id": "REV-009",
+      "severity": "IMPROVEMENT",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "fake persistido no finally mesmo em exceção",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
+    },
+    {
+      "id": "REV-010",
+      "severity": "IMPROVEMENT",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "pr_number fake sequencial sem colisão",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
+    },
+    {
+      "id": "REV-011",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "CI vermelho limpa pending_author antes IN_PROGRESS; transição CI consome checkpoint",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-012",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "checkpoint bruto review antes record_outcome/CI; interrupção retoma sem rechamar",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-013",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "CI não verde aguarda no checkpoint bruto/checkpoint sem queimar rodada",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-014",
+      "severity": "IMPROVEMENT",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "WAITING_REVIEWER exclui canais falhos da rodada no peek",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-015",
+      "severity": "IMPROVEMENT",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "revisor família do autor reconcilia reserva a zero antes liberar",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-016",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "lease inexistente (cleanup) ou expirada reconcilia orçamento idempotente + release; resume sem rechamar",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "a8456c9254d19efb96c018d3511794b1a9c63236"
     }
   ]
 }

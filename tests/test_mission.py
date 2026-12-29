@@ -1,0 +1,473 @@
+"""Walking skeleton fake ponta a ponta (issue #16)."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.mission import (
+    AuthorResult, FakeAgentAdapter, FakeGitHubClient, MissionError,
+    MissionRunner, ReviewResult, main,
+)
+from orchestrator.profile import load_profile
+from orchestrator.providers import ProviderGateway
+from orchestrator.store import Store
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = "rafatrinity/ai-orchestrator"
+
+
+class MissionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "state.sqlite3"
+        self.store = Store(self.db)
+        self.profile = load_profile(ROOT / "orchestrator.yml")
+        self.gateway = ProviderGateway.from_profile(
+            self.store, self.profile, clock=lambda: 1000.0)
+        self.github = FakeGitHubClient(
+            {(REPO, 16): {"number": 16, "state": "open", "title": "x"}})
+        self.adapters = {
+            "fake-google": FakeAgentAdapter(),
+            "fake-anthropic": FakeAgentAdapter(),
+        }
+        for cid, model, family in (
+                ("fake-google", "gemini-fake", "google"),
+                ("fake-anthropic", "claude-fake", "anthropic")):
+            self.gateway.register_channel(
+                cid, provider="fake", model=model, channel="api",
+                family=family, capabilities=["code", "review"], now=1000.0)
+        self.runner = MissionRunner(
+            self.store, self.gateway, self.github, self.adapters,
+            self.profile, clock=lambda: 1000.0)
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_fake_mission_completes_to_ready_to_merge_without_merge(self):
+        self.runner.create("m1", REPO, 16)
+        result = self.runner.run("m1")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertNotEqual(result["author_family"], result["reviewer_family"])
+        self.assertEqual(result["cost"]["requests"], 2)
+        self.assertEqual(result["cost"]["rounds"], 1)
+        self.assertEqual(len(self.github.prs), 1)
+        self.assertIn("autorização humana", result["blocked_reason"])
+        # Retomar não duplica PR/comentário nem mergeia.
+        again = self.runner.resume("m1")
+        self.assertEqual(again["state"], "READY_TO_MERGE")
+        self.assertEqual(len(self.github.prs), 1)
+        self.assertEqual(len(self.github.comments), 2)
+
+    def test_waiting_reviewer_when_no_distinct_family(self):
+        self.gateway.set_disabled("fake-anthropic", True, now=1000.0)
+        self.runner.create("m2", REPO, 16)
+        result = self.runner.run("m2")
+        self.assertEqual(result["state"], "WAITING_REVIEWER")
+        self.assertIn("família distinta", result["blocked_reason"])
+
+    def test_quota_cooldown_reroutes_author(self):
+        self.adapters["fake-anthropic"] = FakeAgentAdapter(
+            author_script=[AuthorResult(
+                head_sha="a" * 40, summary="quota", outcome="quota",
+                retry_after_seconds=3600, actual_requests=0,
+                actual_tokens=0)])
+        self.gateway.register_channel(
+            "fake-openai", provider="fake", model="gpt-fake",
+            channel="api", family="openai",
+            capabilities=["code", "review"], now=1000.0)
+        self.adapters["fake-openai"] = FakeAgentAdapter()
+        self.runner.create("m3", REPO, 16)
+        result = self.runner.run("m3")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        channel = self.gateway.get_channel("fake-anthropic", now=1000.0)
+        self.assertEqual(channel.status.value, "COOLDOWN_QUOTA")
+
+    def test_budget_ceiling_escalates_in_review(self):
+        self.runner.create("m4", REPO, 16, max_requests=1)
+        result = self.runner.run("m4")
+        self.assertEqual(result["state"], "ESCALATED")
+        self.assertIn("orçamento", result["blocked_reason"])
+
+    def test_changes_requested_correction_round(self):
+        for adapter in self.adapters.values():
+            adapter.verdict = "CHANGES_REQUESTED"
+        self.runner.create("m5", REPO, 16)
+        result = self.runner.run("m5", max_steps=6)
+        self.assertEqual(result["state"], "ACTION_REQUIRED")
+        self.assertEqual(result["round"], 2)
+        for adapter in self.adapters.values():
+            adapter.verdict = "APPROVED"
+        result = self.runner.resume("m5")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(len(self.github.prs), 1)
+
+    def test_interruption_after_pr_resume_no_duplicate(self):
+        calls = {"n": 0}
+
+        def boom(step):
+            calls["n"] += 1
+            if step == "author_pr" and calls["n"] == 1:
+                raise RuntimeError("interrompido")
+
+        self.runner.after_external = boom
+        self.runner.create("m6", REPO, 16)
+        with self.assertRaises(RuntimeError):
+            self.runner.run("m6")
+        self.assertEqual(len(self.github.prs), 1)
+        self.runner.after_external = None
+        result = self.runner.resume("m6")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(len(self.github.prs), 1)
+        # REV-003: checkpoint antes do efeito — retomada não
+        # rechama autor nem recobra orçamento.
+        total_author = sum(a.author_calls for a in self.adapters.values())
+        self.assertEqual(total_author, 1)
+        self.assertEqual(result["cost"]["requests"], 2)
+        author_comments = [k for k in self.github.comments
+                           if ":author:" in k[2]]
+        self.assertEqual(len(author_comments), 1)
+
+    def test_auth_parks_waiting_auth_and_notifies(self):
+        for adapter in self.adapters.values():
+            adapter.author_script = [AuthorResult(
+                head_sha="b" * 40, summary="auth", outcome="auth",
+                actual_requests=0, actual_tokens=0)]
+        self.runner.create("m7", REPO, 16)
+        result = self.runner.run("m7")
+        self.assertEqual(result["state"], "WAITING_AUTH")
+        self.assertTrue(result["notify_human"])
+
+    def test_review_contract_mismatch_escalates(self):
+        bad = ReviewResult(review={
+            "verdict": "APPROVED", "author_family": "google",
+            "reviewer_family": "google", "round": 1,
+            "docs_sync": "SYNCED", "head_sha": "c" * 40, "items": []})
+        for adapter in self.adapters.values():
+            adapter.review_script = [bad]
+        self.runner.create("m8", REPO, 16)
+        result = self.runner.run("m8")
+        self.assertEqual(result["state"], "ESCALATED")
+
+    def test_create_idempotent_and_repo_guard(self):
+        first = self.runner.create("m9", REPO, 16)
+        second = self.runner.create("m9", REPO, 16)
+        self.assertEqual(first["state"], second["state"])
+        with self.assertRaises(MissionError):
+            self.runner.create("m10", "outro/repo", 16)
+
+    def test_cli_fake_create_run_inspect(self):
+        db = str(Path(self.tmp.name) / "cli.sqlite3")
+        profile = str(ROOT / "orchestrator.yml")
+        self.assertEqual(main(["create", "cli1", "--fake", "--db", db,
+                               "--profile", profile]), 0)
+        self.assertEqual(main(["run", "cli1", "--fake", "--db", db,
+                               "--profile", profile]), 0)
+        self.assertEqual(main(["inspect", "cli1", "--fake", "--db", db,
+                               "--profile", profile]), 0)
+
+    def _add_openai(self):
+        self.gateway.register_channel(
+            "fake-openai", provider="fake", model="gpt-fake",
+            channel="api", family="openai",
+            capabilities=["code", "review"], now=1000.0)
+        self.adapters["fake-openai"] = FakeAgentAdapter()
+        return self.adapters["fake-openai"]
+
+    def test_failed_review_does_not_consume_round(self):
+        # REV-001: quota no review reconcilia actual_rounds=0.
+        self._add_openai()
+        self.adapters["fake-google"].review_script = [ReviewResult(
+            review={}, outcome="quota", retry_after_seconds=3600,
+            actual_requests=0, actual_tokens=0)]
+        self.runner.create("r1", REPO, 16)
+        result = self.runner.run("r1")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["cost"]["rounds"], 1)
+
+    def test_missing_adapter_reconciles_zero(self):
+        # REV-002: sem adaptador, reserva volta a zero.
+        saved = self.adapters.pop("fake-anthropic")
+        self.runner.create("r2", REPO, 16)
+        result = self.runner.run("r2")
+        self.assertIn("sem adaptador", result["blocked_reason"])
+        self.assertEqual(result["cost"]["requests"], 0)
+        self.assertEqual(result["cost"]["tokens"], 0)
+        self.adapters["fake-anthropic"] = saved
+        result = self.runner.resume("r2")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["cost"]["requests"], 2)
+
+    def test_interruption_after_review_resume_no_recall(self):
+        # REV-004: checkpoint atômico review/gate/rodada.
+        def boom(step):
+            if step == "review_comment":
+                raise RuntimeError("interrompido")
+        self.runner.after_external = boom
+        self.runner.create("r4", REPO, 16)
+        with self.assertRaises(RuntimeError):
+            self.runner.run("r4")
+        self.runner.after_external = None
+        result = self.runner.resume("r4")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 1)
+        self.assertEqual(result["cost"]["requests"], 2)
+        self.assertEqual(result["cost"]["rounds"], 1)
+        review_comments = [k for k in self.github.comments
+                           if ":review:" in k[2]]
+        self.assertEqual(len(review_comments), 1)
+        rounds = self.store.review_rounds(REPO, result["pr_number"])
+        self.assertEqual(len(rounds), 1)
+
+    def test_ci_rechecked_before_review_and_gate(self):
+        # REV-005: CI que fica vermelho depois do CI_PENDING bloqueia
+        # antes de chamar revisor; verde de novo retoma.
+        self.runner.create("r5", REPO, 16)
+        result = self.runner.run("r5", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        head = result["head_sha"]
+        self.github.check_map[head] = {"verify": "failure"}
+        result = self.runner.resume("r5")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("CI", result["blocked_reason"])
+        self.assertEqual(
+            sum(a.review_calls for a in self.adapters.values()), 0)
+        self.github.check_map[head] = {"verify": "success"}
+        result = self.runner.resume("r5")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+
+    def test_checkpoint_gate_waits_ci_green_again(self):
+        def boom(step):
+            if step == "review_comment":
+                raise RuntimeError("interrompido")
+        self.runner.after_external = boom
+        self.runner.create("r5b", REPO, 16)
+        with self.assertRaises(RuntimeError):
+            self.runner.run("r5b")
+        self.runner.after_external = None
+        head = self.runner.inspect("r5b")["head_sha"]
+        self.github.check_map[head] = {"verify": "failure"}
+        result = self.runner.resume("r5b")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.github.check_map[head] = {"verify": "success"}
+        result = self.runner.resume("r5b")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(
+            sum(a.review_calls for a in self.adapters.values()), 1)
+
+    def test_inspect_head_single_source_task(self):
+        # REV-006: head do inspect é o da tarefa, não o espelho.
+        self.runner.create("r6", REPO, 16)
+        result = self.runner.run("r6", max_steps=5)
+        mission = self.store.get_mission("r6")
+        data = mission["data"]; data["head_sha"] = "f" * 40
+        self.store.save_mission("r6", REPO, 16, data, now=1000.0)
+        info = self.runner.inspect("r6")
+        self.assertEqual(info["head_sha"], result["head_sha"])
+        self.assertNotEqual(info["head_sha"], "f" * 40)
+
+    def test_budget_escalates_from_in_progress(self):
+        # REV-007: orçamento no autor escala (não fica preso).
+        self.runner.create("r7", REPO, 16, max_requests=0)
+        result = self.runner.run("r7")
+        self.assertEqual(result["state"], "ESCALATED")
+        self.assertIn("orçamento", result["blocked_reason"])
+
+    def test_adapter_exception_is_error_outcome_and_reroutes(self):
+        # REV-008: exceção vira outcome=error, loop reroteia.
+        class Raising(FakeAgentAdapter):
+            def author(self, ctx):
+                self.author_calls += 1
+                raise RuntimeError("boom do adaptador")
+        self.adapters["fake-anthropic"] = Raising()
+        self.runner.create("r8", REPO, 16)
+        result = self.runner.run("r8")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["author_family"], "google")
+
+    def test_cli_fake_persisted_on_exception(self):
+        # REV-009: finally grava o fake mesmo com exceção.
+        db = str(Path(self.tmp.name) / "cli2.sqlite3")
+        profile = str(ROOT / "orchestrator.yml")
+        with self.assertRaises(MissionError):
+            main(["inspect", "nada", "--fake", "--db", db,
+                  "--profile", profile])
+        fake_file = Path(db + ".fake-github.json")
+        self.assertTrue(fake_file.exists())
+        json.loads(fake_file.read_text())
+
+    def test_fake_pr_numbers_never_collide(self):
+        # REV-010: números sequenciais únicos entre branches.
+        numbers = set()
+        for i in range(50):
+            pr = self.github.ensure_pr(REPO, f"mission/x{i}", "main",
+                                       "t", "b")
+            numbers.add(pr["number"])
+        self.assertEqual(len(numbers), 50)
+
+    def test_ci_red_clears_pending_author_and_reauthors(self):
+        # REV-011: CI vermelho limpa pending_author; autor é
+        # rechamado com head novo em vez de reaplicar o reprovado.
+        self.runner.create("r11", REPO, 16)
+        result = self.runner.run("r11", max_steps=4)
+        self.assertEqual(result["state"], "CI_PENDING")
+        # Interrupção entre a transição CI_PENDING e a limpeza do
+        # checkpoint: pending_author sobrevive no store.
+        mission = self.store.get_mission("r11")
+        data = mission["data"]
+        data["pending_author"] = {
+            "round": 1, "head_sha": result["head_sha"],
+            "summary": "x", "author_family": result["author_family"],
+            "author_channel": result["author_channel"]}
+        self.store.save_mission("r11", REPO, 16, data, now=1000.0)
+        self.github.check_map[result["head_sha"]] = {"verify": "failure"}
+        result = self.runner.resume("r11")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertIsNone(result["pending_author"])
+        total_author = sum(a.author_calls for a in self.adapters.values())
+        self.assertEqual(total_author, 2)
+
+    def test_interruption_after_raw_review_checkpoint_no_recall(self):
+        # REV-012: checkpoint bruto antes de record_outcome/CI.
+        for step_name in ("review_raw_checkpoint",
+                          "review_outcome_recorded"):
+            with self.subTest(step=step_name):
+                def boom(step, _name=step_name):
+                    if step == _name:
+                        raise RuntimeError("interrompido")
+                self.runner.after_external = boom
+                task = f"r12-{step_name}"
+                self.runner.create(task, REPO, 16)
+                with self.assertRaises(RuntimeError):
+                    self.runner.run(task)
+                self.runner.after_external = None
+                result = self.runner.resume(task)
+                self.assertEqual(result["state"], "READY_TO_MERGE")
+                self.assertIsNone(result["pending_review_raw"])
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 2)  # 1 por missão, sem rechamada
+
+    def test_ci_turns_red_during_review_waits_without_burning_round(self):
+        # REV-013: CI cai durante a chamada do revisor: aguarda com
+        # checkpoint bruto, rodada não incrementa, sem rechamar.
+        github = self.github
+
+        class CiFlips(FakeAgentAdapter):
+            def review(self, ctx):
+                github.check_map[ctx["head_sha"]] = {"verify": "failure"}
+                return super().review(ctx)
+
+        for cid in self.adapters:
+            self.adapters[cid] = CiFlips()
+        self.runner.create("r13", REPO, 16)
+        result = self.runner.run("r13")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertEqual(result["round"], 1)
+        self.assertIsNotNone(result["pending_review_raw"])
+        self.assertIn("CI", result["blocked_reason"])
+        self.github.check_map[result["head_sha"]] = {"verify": "success"}
+        result = self.runner.resume("r13")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["round"], 1)
+        self.assertEqual(result["cost"]["rounds"], 1)
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 1)
+
+    def test_waiting_reviewer_excludes_failed_channel(self):
+        # REV-014: peek do WAITING_REVIEWER exclui canal falho da
+        # rodada; não oscila para IN_REVIEW sem revisor utilizável.
+        for adapter in self.adapters.values():
+            adapter.review_script = [ReviewResult(
+                review={}, outcome="error",
+                actual_requests=1, actual_tokens=1000)]
+        self.runner.create("r14", REPO, 16)
+        result = self.runner.run("r14")
+        self.assertEqual(result["state"], "WAITING_REVIEWER")
+        steps = result["steps"]
+        result = self.runner.resume("r14")
+        self.assertEqual(result["state"], "WAITING_REVIEWER")
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 1)
+
+    def test_expired_review_lease_resume_reconciles_without_recall(self):
+        # REV-016: lease do revisor vence entre o checkpoint bruto
+        # e a retomada — presente expirada ou já removida pelo
+        # cleanup, o orçamento reconcilia ao efetivo (idempotente)
+        # e o revisor não é rechamado.
+        now = [1000.0]
+        self.runner.clock = lambda: now[0]
+        self.gateway._clock = lambda: now[0]
+        for cleanup in (False, True):
+            with self.subTest(cleanup=cleanup):
+                # Fake padrão (casa autor/head reais) ajustando só
+                # o efetivo reportado.
+                for adapter in self.adapters.values():
+                    original = adapter.review
+
+                    def review(ctx, _orig=original):
+                        result = _orig(ctx)
+                        return ReviewResult(
+                            review=result.review,
+                            outcome=result.outcome,
+                            actual_requests=1, actual_tokens=250)
+                    adapter.review = review
+                def boom(step):
+                    if step == "review_raw_checkpoint":
+                        raise RuntimeError("interrompido")
+                self.runner.after_external = boom
+                task = f"r16-{cleanup}"
+                now[0] = 1000.0
+                self.runner.create(task, REPO, 16)
+                with self.assertRaises(RuntimeError):
+                    self.runner.run(task)
+                self.runner.after_external = None
+                # Lease (TTL 3600) vence antes da retomada.
+                now[0] = 1000.0 + 3601.0
+                if cleanup:
+                    # Cleanup de expiradas remove a lease: na
+                    # retomada ela é "inexistente", não "expirada".
+                    sel = self.gateway.acquire("code", now=now[0])
+                    self.assertTrue(sel.available)
+                    self.gateway.release(sel.lease_id)
+                result = self.runner.resume(task)
+                self.assertEqual(result["state"], "READY_TO_MERGE")
+                # Efetivo: autor 1000 + revisor 250 (reserva era
+                # 1000); rodada consumida uma vez.
+                self.assertEqual(result["cost"]["tokens"], 1250)
+                self.assertEqual(result["cost"]["requests"], 2)
+                self.assertEqual(result["cost"]["rounds"], 1)
+                for adapter in self.adapters.values():
+                    del adapter.review
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 2)  # 1 por missão, sem rechamada
+
+    def test_same_family_reviewer_reconciles_zero(self):
+        # REV-015: gateway devolvendo família do autor reconcilia a
+        # reserva a zero antes de liberar (nada foi chamado).
+        original = self.gateway.acquire
+
+        def broken_acquire(capability, **kwargs):
+            if kwargs.get("for_review"):
+                kwargs.pop("author_family", None)
+                kwargs["for_review"] = False
+                # Força canal da família do autor.
+                author = self.store.get_mission("r15")["data"]["author_family"]
+                kwargs["exclude_family"] = (
+                    "google" if author == "anthropic" else "anthropic")
+            return original(capability, **kwargs)
+
+        self.gateway.acquire = broken_acquire
+        self.runner.create("r15", REPO, 16)
+        with self.assertRaises(MissionError):
+            self.runner.run("r15")
+        self.gateway.acquire = original
+        result = self.runner.inspect("r15")
+        self.assertEqual(result["cost"]["rounds"], 0)
+        self.assertEqual(result["cost"]["requests"], 1)  # só o autor
+        self.assertEqual(result["cost"]["tokens"], 1000)
+
+
+if __name__ == "__main__":
+    unittest.main()
