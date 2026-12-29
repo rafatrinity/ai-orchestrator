@@ -21,7 +21,11 @@ from typing import Any
 import yaml
 
 SCHEMA_VERSION = 1
-_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# Owner GitHub: alfanumérico/hífen, sem hífen nas pontas (máx. 39).
+# Repo: alfanumérico/./_/- — "." e ".." barrados em _repository.
+_REPO = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
+    r"/[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 _AUTONOMY_TARGETS = frozenset({
@@ -75,8 +79,8 @@ def _section(data: dict, name: str, keys: set[str]) -> dict:
         raise _fail(name, value, "seção obrigatória, deve ser mapa")
     unknown = set(value) - keys
     if unknown:
-        raise _fail(f"{name}.{sorted(unknown)[0]}", value[sorted(unknown)[0]],
-                    "chave desconhecida")
+        key = sorted(unknown, key=str)[0]
+        raise _fail(f"{name}.{key}", value[key], "chave desconhecida")
     missing = keys - set(value)
     if missing:
         raise _fail(f"{name}.{sorted(missing)[0]}", None, "campo obrigatório")
@@ -104,10 +108,15 @@ def _int(field: str, value: object, *, lo: int, hi: int) -> int:
 
 
 def _positive(field: str, value: object) -> float:
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value) or value <= 0):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _fail(field, value, "número finito > 0")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise _fail(field, value, "número finito > 0") from None
+    if not math.isfinite(number) or number <= 0:
+        raise _fail(field, value, "número finito > 0")
+    return number
 
 
 def _str_list(field: str, value: object, *, nonempty: bool = False,
@@ -122,9 +131,32 @@ def _str_list(field: str, value: object, *, nonempty: bool = False,
 
 
 def _enum(field: str, value: object, allowed: frozenset[str]) -> str:
-    if value not in allowed:
+    # Tipo errado (lista/mapa) é erro de schema nomeado, nunca
+    # TypeError de unhashable vazando do loader.
+    if not isinstance(value, str) or value not in allowed:
         raise _fail(field, value, f"deve ser um de {sorted(allowed)}")
-    return str(value)
+    return value
+
+
+def _repository(value: object) -> str:
+    repo = _str("repository", value, pattern=_REPO)
+    name = repo.split("/", 1)[1]
+    if name in (".", "..") or name.endswith(".") or name.endswith(".git"):
+        raise _fail("repository", value, "nome de repo inválido")
+    return repo
+
+
+def _required_checks(value: object) -> tuple[str, ...]:
+    checks = _str_list("verify.required_checks", value, nonempty=True)
+    for check in checks:
+        # Transporte workflow->CLI é lista separada por vírgula:
+        # vírgula/quebra/controle num nome quebraria a lista e
+        # poderia enfraquecer o gate em silêncio.
+        if any(c in check for c in ",\n\r") or any(
+                ord(c) < 32 for c in check):
+            raise _fail("verify.required_checks", check,
+                        "nome de check sem vírgula/quebra/controle")
+    return checks
 
 
 def parse_profile(data: object) -> Profile:
@@ -137,8 +169,9 @@ def parse_profile(data: object) -> Profile:
     if unknown:
         key = sorted(unknown, key=str)[0]
         raise _fail(str(key), data[key], "chave desconhecida")
-    if data.get("schema_version") != SCHEMA_VERSION or isinstance(
-            data.get("schema_version"), bool):
+    if (not isinstance(data.get("schema_version"), int)
+            or isinstance(data.get("schema_version"), bool)
+            or data.get("schema_version") != SCHEMA_VERSION):
         raise _fail("schema_version", data.get("schema_version"),
                     f"suportado: {SCHEMA_VERSION}")
 
@@ -194,15 +227,14 @@ def parse_profile(data: object) -> Profile:
                     "string entre aspas (YAML leria 3.12 como número)")
 
     return Profile(
-        repository=_str("repository", data.get("repository"), pattern=_REPO),
+        repository=_repository(data.get("repository")),
         default_branch=_str("default_branch", data.get("default_branch")),
         stack_language=_str("stack.language", stack["language"]),
         stack_runtime=_str("stack.runtime", runtime),
         stack_dependencies=_str_list("stack.dependencies",
                                      stack["dependencies"]),
         verify_command=_str("verify.command", verify["command"]),
-        required_checks=_str_list("verify.required_checks",
-                                  verify["required_checks"], nonempty=True),
+        required_checks=_required_checks(verify["required_checks"]),
         max_review_rounds=_int("process.max_review_rounds",
                                process["max_review_rounds"], lo=1, hi=3),
         docs_sync_gate=_bool("process.docs_sync_gate",

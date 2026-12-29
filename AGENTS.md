@@ -100,7 +100,9 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `MERGED`) fazem parte da máquina. Retomada é restrita pela
     origem registrada no store (`RESUME_TARGETS`): `WAITING_AUTH`
     volta exatamente à origem e `ESCALATED` só fecha o impasse —
-    nenhum dos dois pula CI ou gate. O `orchestrator.yml` é
+    nenhum dos dois pula CI ou gate, e estacionar/escalar/retomar
+    não troca o `head_sha` registrado (commit novo só entra pelo
+    fluxo normal, via `CI_PENDING`). O `orchestrator.yml` é
     validado por schema semântico (`orchestrator/profile.py`,
     chave desconhecida falha) e consumido: `verify.sh` valida,
     o workflow lê `verify.required_checks` pelo loader e o

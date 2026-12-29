@@ -319,6 +319,37 @@ class ResumeGuardTest(unittest.TestCase):
             self.go("IN_REVIEW")
         self.go("READY")  # decisão humana fecha o consenso
 
+    def test_park_and_resume_cannot_change_head(self):
+        # REV-001 (PR #23): ACTION_REQUIRED -> ESCALATED -> IN_REVIEW
+        # com head novo pularia RETEST/CI; trocar head ao estacionar
+        # ou ao retomar é recusado e nada grava.
+        self.store.create_task("t1", run_id="c", head_sha="abc1234")
+        for t in ("CONSENSUS", "READY", "IN_PROGRESS", "CI_PENDING",
+                  "IN_REVIEW", "ACTION_REQUIRED"):
+            self.go(t)
+        with self.assertRaises(GuardRejected):
+            self.store.transition("t1", "ESCALATED", run_id="e1",
+                                  head_sha="fff9999")
+        self.go("ESCALATED")
+        with self.assertRaises(GuardRejected):
+            self.store.transition("t1", "IN_REVIEW", run_id="e2",
+                                  head_sha="fff9999")
+        task = self.store.get_task("t1")
+        self.assertEqual(task["state"], "ESCALATED")
+        self.assertEqual(task["head_sha"], "abc1234")
+        # Mesmo head retoma normalmente.
+        self.store.transition("t1", "IN_REVIEW", run_id="e3",
+                              head_sha="abc1234")
+
+    def test_waiting_auth_resume_cannot_introduce_head(self):
+        self.store.create_task("t1", run_id="c")  # head desconhecido
+        for t in ("CONSENSUS", "READY", "IN_PROGRESS", "WAITING_AUTH"):
+            self.go(t)
+        with self.assertRaises(GuardRejected):
+            self.store.transition("t1", "IN_PROGRESS", run_id="w1",
+                                  head_sha="abc1234")
+        self.assertIsNone(self.store.get_task("t1")["head_sha"])
+
     def test_cancelled_terminal_in_store(self):
         self.store.create_task("t1", run_id="c")
         self.go("CANCELLED")

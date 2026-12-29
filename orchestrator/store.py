@@ -519,6 +519,22 @@ class Store:
                         f"aberto para {effective_head!r}: {'; '.join(reasons)}"
                     )
 
+            if (origin in RESUME_TARGETS
+                    or target_state in RESUME_TARGETS) \
+                    and target_state is not TaskState.CANCELLED:
+                # Estacionar/escalar e retomar não trocam o head
+                # (REV-001 PR #23): commit novo informado aqui
+                # pularia CI/reteste ao voltar para IN_REVIEW.
+                # Head novo só entra pelo fluxo normal
+                # (IN_PROGRESS -> CI_PENDING), nunca pela retomada.
+                if head_sha is not None and head_sha != known_head:
+                    raise GuardRejected(
+                        f"{origin.value} -> {target_state.value} não "
+                        f"pode trocar o head registrado "
+                        f"({known_head!r} != {head_sha!r}); commit novo "
+                        "exige CI_PENDING"
+                    )
+
             if origin in RESUME_TARGETS and target_state is not TaskState.CANCELLED:
                 # Retomada de ESCALATED/WAITING_AUTH restrita pela
                 # origem registrada no evento de entrada (issue #11):

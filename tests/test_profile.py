@@ -53,6 +53,21 @@ class ProfileTest(unittest.TestCase):
         mut(lambda d: d["stack"].update(runtime=3.12))
         mut(lambda d: d.update(repository="sem-barra"))
         mut(lambda d: d["tools"].update(allowed=["shell livre"]))
+        # REV-002: tipo errado é ProfileError nomeado, nunca TypeError.
+        mut(lambda d: d.update(schema_version=1.0))
+        mut(lambda d: d["autonomy"].update(target=[]))
+        mut(lambda d: d["cron"].update(mode={}))
+        mut(lambda d: d["verify"].update({1: "x", "z": "y"}))
+        mut(lambda d: d["providers"].update(
+            default_quota_cooldown_seconds=10 ** 400))
+        # REV-003: vírgula/quebra em check quebraria o transporte.
+        mut(lambda d: d["verify"].update(required_checks=["a,b"]))
+        mut(lambda d: d["verify"].update(required_checks=["a\nb"]))
+        # REV-006: repository fora do formato owner/repo do GitHub.
+        for repo in ("../..", "./repo", "owner/..", "owner/repo.",
+                     "owner/repo.git", "-owner/repo", "owner-/repo",
+                     "owner//repo", "owner/repo/extra"):
+            mut(lambda d, r=repo: d.update(repository=r))
         for data in cases:
             with self.assertRaises(ProfileError, msg=str(data)[:80]):
                 parse_profile(data)
