@@ -825,6 +825,70 @@ class ProviderGateway:
             )
             return cur.rowcount == 1
 
+    def authorize_call(
+        self, lease_id: str, *, cost_requests: int = 1,
+        cost_tokens: int = 0, now: float | None = None,
+    ) -> dict[str, Any]:
+        """Autoriza/reserva UMA chamada adicional sob uma lease viva.
+
+        REV-003 PR #27: adaptador multi-chamada (auto-verificação)
+        não pode gastar além da reserva inicial do acquire. Cada
+        chamada pede autorização ao motor antes de sair: orçamento
+        da tarefa e rate-limit do canal são conferidos e a reserva
+        cresce atomicamente; sem teto, BudgetExceeded/GatewayError
+        e nada é consumido.
+        """
+        ts = self._now(now)
+        lease_id = _nonempty(lease_id, field="lease_id")
+        costs = {
+            "rounds": 0,
+            "requests": _nonnegative_int(cost_requests,
+                                         field="cost_requests"),
+            "tokens": _nonnegative_int(cost_tokens, field="cost_tokens"),
+        }
+        if costs["requests"] < 1:
+            raise GatewayError("authorize_call consome pelo menos 1 request")
+        with self._write():
+            lease = self._conn.execute(
+                "SELECT channel_id, probe, expires_at FROM provider_leases"
+                " WHERE lease_id = ?", (lease_id,)).fetchone()
+            if lease is None or lease["probe"] != 0:
+                raise GatewayError(f"lease inexistente/de probe: {lease_id!r}")
+            if float(lease["expires_at"]) <= ts:
+                raise GatewayError(f"lease expirada: {lease_id!r}")
+            reservation = self._conn.execute(
+                "SELECT * FROM budget_reservations WHERE lease_id = ?",
+                (lease_id,)).fetchone()
+            if reservation is None:
+                raise GatewayError(
+                    f"sem reserva de orçamento para a lease {lease_id!r}")
+            if reservation["reconciled_at"] is not None:
+                raise GatewayError(
+                    f"lease {lease_id!r} já reconciliada; chamada nova"
+                    " exige acquire novo")
+            row = self._require_row(lease["channel_id"])
+            blocked = self._rate_blocked_until(
+                row, ts, costs["requests"], costs["tokens"])
+            if blocked is not None:
+                raise GatewayError(
+                    "rate-limit do canal bloqueia a chamada"
+                    f" (libera em {blocked})")
+            budget = self._consume_budget_locked(
+                reservation["task_id"], costs, ts)
+            self._conn.execute(
+                "UPDATE budget_reservations SET"
+                " reserved_requests = reserved_requests + ?,"
+                " reserved_tokens = reserved_tokens + ?"
+                " WHERE lease_id = ?",
+                (costs["requests"], costs["tokens"], lease_id))
+            self._record_usage_locked(
+                lease["channel_id"], costs["requests"],
+                costs["tokens"], ts)
+            self._event(lease["channel_id"], "call_authorized", ts,
+                        {"lease_id": lease_id, "costs": dict(costs)})
+            return {"lease_id": lease_id, "costs": dict(costs),
+                    "remaining": budget.remaining}
+
     # -- circuit breaker ----------------------------------------------
 
     def record_outcome(

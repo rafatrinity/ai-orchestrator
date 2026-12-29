@@ -168,20 +168,28 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
 
 16. **Harness API + sandbox (issue #4).** Adaptador Gemini real
     (`orchestrator/harness.py`, modelo free registrado, chave só
-    pelo cofre/surrogate, usage real reconciliado, quota/auth
+    pelo cofre/surrogate, usage real reconciliado — ausente/
+    inválido não é zero, a reserva autorizada vale —, quota/auth
     mapeados) com auto-verificação de 1–2 rodadas registrada
-    separadamente da revisão cruzada. Ferramentas só da allowlist
+    separadamente da revisão cruzada. Nenhuma chamada de API sai
+    sem autorização do motor por chamada (`authorize_call` no
+    gateway: reserva atômica requests+tokens de pior caso,
+    `maxOutputTokens` imposto, teto de requests por papel; sem
+    autorização/teto, não chama). Verify que não fica verde é
+    outcome distinto `verify_failed` (sem PR/review), com
+    evidência registrada na missão e entregue ao revisor. Ferramentas só da allowlist
     `tools.allowed` do perfil, impostas no código: conteúdo de
     issue/PR/diff/log é dado não confiável e não concede
     ferramenta nem muda regra; deny de governança (`AGENTS.md`,
     `orchestrator.yml`, `.github/workflows/*`,
-    `.orchestrator/review.json`), path só no worktree descartável,
-    sem shell livre/push/merge. `run_verify` roda só o comando do
-    perfil, env limpo sem segredos, timeout e teto de saída;
-    bubblewrap quando disponível (rede isolada, FS somente-leitura
-    exceto worktree/`/tmp`); fallback de processo com rlimits é
-    declarado sem isolamento de rede/filesystem, nunca fingido
-    como container. Famílias/rodada/head do review vêm do motor,
+    `.orchestrator/review.json`) sobre path canonicalizado e
+    destino resolvido (segmento `..`/`.`/barra dupla e symlink de
+    pai não furam), busca sem seguir symlink, path só no worktree
+    descartável, sem shell livre/push/merge. `run_verify` roda só
+    o comando do perfil, env limpo sem segredos, timeout e teto
+    de saída, sempre sob bubblewrap (rede isolada, FS
+    somente-leitura exceto worktree/`/tmp`); sem bubblewrap,
+    recusa fail-closed — sem fallback de processo. Famílias/rodada/head do review vêm do motor,
     nunca do modelo. CLI `--gemini` é supervisionada: GitHub segue
     fake até cliente real/App (#5/#16).
 

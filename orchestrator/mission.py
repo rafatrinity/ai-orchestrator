@@ -43,7 +43,7 @@ class AuthorResult:
     outcome: str = "success"  # success|quota|auth|timeout|error
     retry_after_seconds: float | None = None
     actual_requests: int = 1
-    actual_tokens: int = 1000
+    actual_tokens: int | None = 1000  # None = usage desconhecido; reserva vale
     # Evidência do harness (#4): auto-verificação separada da revisão
     # cruzada, diff, verificado/não verificado, riscos, sandbox.
     evidence: dict[str, Any] | None = None
@@ -55,7 +55,7 @@ class ReviewResult:
     outcome: str = "success"
     retry_after_seconds: float | None = None
     actual_requests: int = 1
-    actual_tokens: int = 1000
+    actual_tokens: int | None = 1000  # None = usage desconhecido
 
 
 class GitHubClient(Protocol):
@@ -352,6 +352,14 @@ class MissionRunner:
             return self._blocked(task_id, data,
                                  f"orçamento esgotado: {exc}", notify=True)
 
+    def _authorize_call(self, selection):
+        """Callback p/ adaptador pedir reserva por chamada (REV-003)."""
+        def authorize(*, cost_tokens: int) -> None:
+            self.gateway.authorize_call(
+                selection.lease_id, cost_requests=1,
+                cost_tokens=cost_tokens)
+        return authorize
+
     def _no_adapter(self, task_id, data, selection, channel):
         # REV-002: sem adaptador, nada foi chamado — reconcilia a
         # reserva a zero antes de liberar, senão o orçamento fica
@@ -373,7 +381,7 @@ class MissionRunner:
             self.gateway.record_outcome(
                 channel.channel_id, "error",
                 lease_id=selection.lease_id, actual_rounds=0,
-                actual_requests=1, actual_tokens=1000)
+                actual_requests=None, actual_tokens=None)
         except GatewayError:
             self.gateway.release(selection.lease_id)
         self._mark_failed(data, "review" if role == "revisor" else "author", channel.channel_id)
@@ -419,14 +427,22 @@ class MissionRunner:
         ctx = {"task_id": task_id, "round": data["round"],
                "issue_number": mission["issue_number"], "issue": issue,
                "branch": data.get("branch"),
-               "review": data.get("review")}
+               "review": data.get("review"),
+               "evidence": data.get("evidence"),
+               "authorize_call": self._authorize_call(selection)}
         try:
             result = adapter.author(ctx)
         except Exception as exc:  # adaptador fora do contrato
             return self._adapter_error(
                 task_id, data, selection, channel, "autor", exc)
         self.gateway.record_outcome(
-            channel.channel_id, result.outcome, lease_id=selection.lease_id,
+            channel.channel_id,
+            # verify_failed/budget_exceeded são outcomes da missão;
+            # p/ breaker a chamada em si foi success/error.
+            {"verify_failed": "success",
+             "budget_exceeded": "error"}.get(result.outcome,
+                                             result.outcome),
+            lease_id=selection.lease_id,
             retry_after_seconds=result.retry_after_seconds,
             actual_rounds=0,
             actual_requests=result.actual_requests,
@@ -438,6 +454,20 @@ class MissionRunner:
             self._transition(task_id, TaskState.WAITING_AUTH)
             return self._blocked(task_id, data,
                                  "canal do autor DEGRADED_AUTH", notify=True)
+        if result.outcome == "verify_failed":
+            # REV-005: verify falho não é sucesso nem PR: evidência
+            # (auto-verificação/diff/log) fica na missão p/ revisor/
+            # humano, canal não é reselecionado nesta rodada.
+            data.update(author_family=channel.family,
+                        author_channel=channel.channel_id,
+                        evidence=result.evidence)
+            self._mark_failed(data, "author", channel.channel_id)
+            self._save(task_id, data)
+            return self._blocked(
+                task_id, data,
+                "autor verify_failed: auto-verificação não ficou verde; "
+                "evidência registrada, sem PR/review",
+                retryable=True)
         if result.outcome != "success":
             if result.outcome in ("error", "timeout"):
                 self._mark_failed(data, "author", channel.channel_id)
@@ -593,8 +623,10 @@ class MissionRunner:
         ctx = {"task_id": task_id, "round": data["round"],
                "head_sha": data["head_sha"], "issue": issue,
                "diff": (data.get("evidence") or {}).get("diff", ""),
+               "evidence": data.get("evidence"),
                "author_family": data["author_family"],
-               "reviewer_family": channel.family}
+               "reviewer_family": channel.family,
+               "authorize_call": self._authorize_call(selection)}
         try:
             result = adapter.review(ctx)
         except Exception as exc:  # adaptador fora do contrato
@@ -626,7 +658,9 @@ class MissionRunner:
             # REV-001: rodada só consumida em review concluído;
             # falha reconcilia actual_rounds=0.
             self.gateway.record_outcome(
-                raw["channel_id"], raw["outcome"],
+                raw["channel_id"],
+                {"budget_exceeded": "error"}.get(raw["outcome"],
+                                                 raw["outcome"]),
                 lease_id=raw["lease_id"],
                 retry_after_seconds=raw.get("retry_after_seconds"),
                 actual_rounds=actual_rounds,

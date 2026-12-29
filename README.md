@@ -98,21 +98,28 @@ ai-orchestrator-mission inspect m1 --fake
 `orchestrator/harness.py`: adaptador Gemini API real
 (`gemini-4-hydrogen`, free tier; chave só pelo cofre, surrogate —
 nunca em código/log/env), usage real (`usageMetadata`) reconciliado
-no orçamento, 429→quota com retry-after, 401/403→auth. O agente
+no orçamento — usage ausente/inválido não é zero: a reserva
+autorizada vale. Cada chamada pede autorização ao motor antes de
+sair (`authorize_call`: reserva requests + tokens de pior caso,
+`maxOutputTokens` imposto; sem teto, não chama), 429→quota com
+retry-after, 401/403→auth. O agente
 propõe arquivos em JSON; quem impõe permissão é o código das
 ferramentas (allowlist `tools.allowed` do perfil:
 `read_file`/`search_text`/`write_file`/`run_verify`), com deny de
 governança (`AGENTS.md`, `orchestrator.yml`, `.github/workflows/*`,
-`.orchestrator/review.json`), path só dentro do worktree descartável
+`.orchestrator/review.json`) sobre o path canonicalizado e o destino
+resolvido (symlink de pai não fura), busca sem seguir symlink, path
+só dentro do worktree descartável
 e conteúdo de issue/diff tratado como dado não confiável. Sem shell
 livre, push ou merge. Auto-verificação de 1–2 rodadas roda o verify
-do perfil no sandbox e corrige com o log; evidência (diff, log,
-verificado/não verificado, riscos) fica separada da revisão cruzada.
-Sandbox: bubblewrap quando disponível (namespaces, rede isolada,
+do perfil no sandbox e corrige com o log; verify que não fica verde
+é outcome distinto `verify_failed` (sem PR/review), com evidência
+(diff, log, verificado/não verificado, riscos) registrada na missão
+e entregue ao revisor, separada da revisão cruzada.
+Sandbox: bubblewrap obrigatório (namespaces, rede isolada,
 filesystem somente-leitura exceto worktree/`/tmp`, env limpo sem
-segredos, timeout); sem bubblewrap, processo com env limpo +
-rlimits, declarado sem isolamento de rede/filesystem — Docker
-indisponível nesta VM. CLI supervisionada (GitHub ainda fake, sem
+segredos, timeout); sem bubblewrap, `run_verify` recusa
+(fail-closed, sem fallback de processo). CLI supervisionada (GitHub ainda fake, sem
 push): `ai-orchestrator-mission run m1 --gemini --repo-path .`
 
 ## Decisões
