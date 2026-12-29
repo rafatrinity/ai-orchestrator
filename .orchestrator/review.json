@@ -2,18 +2,69 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 1,
+  "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "080301ccc587841f43e03c41a91ef5568287cc42",
+  "head_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
       "category": "review",
-      "location": "PR",
-      "description": "Revisao cruzada rodada 1 pendente",
-      "suggested_fix": "Revisor de familia distinta avaliar o diff",
-      "disposition": "PENDING"
+      "location": "providers.py _reconcile_locked",
+      "description": "Delta de uso lancado no instante da reconciliacao poluia janela de taxa corrente",
+      "suggested_fix": "Lancar delta no created_at da reserva + teste tardio",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+    },
+    {
+      "id": "REV-002",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "families.py family_for_model",
+      "description": "Prefixo do ultimo segmento aceitava namespace alheio (spoof de familia)",
+      "suggested_fix": "Validar namespace autor/modelo contra familia + testes",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+    },
+    {
+      "id": "REV-003",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "tests/test_nucleo_dividas.py",
+      "description": "Teste de migracao v3 era falso (so mudava versao em banco v4)",
+      "suggested_fix": "Banco v3 real com dados migra preservando conteudo",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+    },
+    {
+      "id": "REV-004",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "tests/test_nucleo_dividas.py",
+      "description": "Probe sem teste multi-processo",
+      "suggested_fix": "8 processos disputando probe, exatamente um vence",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+    },
+    {
+      "id": "REV-005",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "providers.py _rate_blocked_until",
+      "description": "next_available pelo uso mais antigo prometia liberacao cedo demais",
+      "suggested_fix": "Instante exato por expiracao acumulada + teste",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+    },
+    {
+      "id": "REV-006",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "providers.py acquire",
+      "description": "provider_usage crescia sem limite",
+      "suggested_fix": "Podar uso alem da janela RPD no acquire",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
     }
   ]
 }
