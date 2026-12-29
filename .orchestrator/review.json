@@ -2,19 +2,19 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "963329fd702d5d2bd6d498c417792e314bfd389b",
+  "head_sha": "b9403e93dd47707d789265649633d6d4b3cc7336",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py _is_simulated_execution",
-      "description": "fake sob identidade real fechava gate (detecção só por nome do canal)",
-      "suggested_fix": "identidade de execução do adaptador: Fake=simulated, desconhecido=simulated, só adaptador real declara real",
+      "location": "orchestrator/mission.py _real_adapter_types",
+      "description": "identidade real autodeclarada por atributo: subclasse do fake com execution_identity=real fechava gate",
+      "suggested_fix": "registro confiável no núcleo de implementações concretas reais, tipo exato; atributo não basta; teste subclasse fake",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
+      "commit_sha": "b9403e93dd47707d789265649633d6d4b3cc7336"
     },
     {
       "id": "REV-002",
