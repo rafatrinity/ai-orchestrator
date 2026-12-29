@@ -690,6 +690,56 @@ class PreMissionGateTest(unittest.TestCase):
         self.assertEqual(info["state"], "READY_TO_MERGE")
         self.assertFalse(info["merge_authorization"]["authorized"])
 
+    def test_checkpoint_without_base_sha_fail_closed(self):
+        # REV-007 rodada 5: checkpoint legado sem base_sha
+        # (None/ausente/inválida) não recebe a base da missão
+        # retroativamente — bloqueia sem comentário/transição.
+        for variant in ("none", "missing", "invalid"):
+            with self.subTest(variant=variant):
+                task = f"nobase-{variant}"
+                self.runner.create(task, REPO, 16)
+                result = self.runner.run(task, max_steps=5)
+                self.assertEqual(result["state"], "IN_REVIEW")
+                # CI pendente só na reconsulta do checkpoint
+                # estaciona o pending p/ adulterar a base antes
+                # da aplicação (checkpoint legado).
+                original_checks = self.github.checks
+
+                def queued_at_checkpoint(repo, head_sha):
+                    data_now = self.store.get_mission(task)["data"]
+                    if data_now.get("pending_review"):
+                        return {"verify": "queued"}
+                    return original_checks(repo, head_sha)
+
+                self.github.checks = queued_at_checkpoint
+                result = self.runner.resume(task)
+                self.assertEqual(result["state"], "IN_REVIEW")
+                self.github.checks = original_checks
+                mission = self.store.get_mission(task)
+                data = mission["data"]
+                self.assertIsNotNone(data.get("pending_review"))
+                if variant == "none":
+                    data["pending_review"]["base_sha"] = None
+                elif variant == "missing":
+                    data["pending_review"].pop("base_sha", None)
+                else:
+                    data["pending_review"]["base_sha"] = "curto"
+                self.store.save_mission(
+                    task, mission["repo"], mission["issue_number"],
+                    data)
+                comments_before = len(self.github.comments)
+                result = self.runner.resume(task)
+                self.assertEqual(result["state"], "IN_REVIEW", result)
+                self.assertIn("sem base_sha vinculada",
+                              result["blocked_reason"])
+                self.assertTrue(result["notify_human"])
+                self.assertEqual(len(self.github.comments),
+                                 comments_before)
+                self.assertFalse(any(
+                    f"mission:{task}:review:" in marker
+                    for (_repo, _number, marker)
+                    in self.github.comments))
+
     def test_fake_under_real_identity_never_ready(self):
         runner = self._real_runner(fake_under_real=True)
         runner.create("fake-real", REPO, 16)

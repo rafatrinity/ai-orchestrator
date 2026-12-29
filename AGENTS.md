@@ -32,6 +32,11 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
    fechadas e uma recomendação. Teto de 5 rodadas de revisão por PR (decisão de Rafael em
    2026-12-29, ADR 0002: nits + LICENSE tardia estouraram 3 sem
    impasse; escalação por não-convergência continua valendo).
+   Exceção: uma rodada extra (6ª) só com decisão humana registrada
+   no `review.json` (`round_cap_exception`: quem, data, motivo,
+   referência, `max_round=6`) — nunca renumerar p/ furar o teto
+   nem virar teto novo (primeiro uso: PR #35, Rafael em
+   2026-12-29, corrigir REV-007 com residual TOCTOU p/ o App #5).
 6. **Revisão às cegas primeiro.** O revisor recebe primeiro issue +
    ADR/contratos + diff + logs reais de CI; a justificativa do autor
    só depois do veredito inicial.
@@ -336,7 +341,11 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     e base atual == vinculada — base movida/indisponível depois
     do recheck/transição não autoriza merge (fail-closed,
     rebase+reteste/escalação), e autorização humana/App (#5)
-    segue separada. Lock por missão com fencing token monotônico (store
+    segue separada. Checkpoint de gate sem `base_sha` explícita
+    (ausente/`None`/inválida/divergente da missão) bloqueia
+    fail-closed antes de efeito/transição — base nunca é
+    atribuída retroativamente a checkpoint sem proveniência.
+    Lock por missão com fencing token monotônico (store
     schema v7, tombstone sem reset) e heartbeat de renovação
     durante chamada longa/efeito externo: TTL não vence no meio
     p/ outro executor assumir, takeover detectado recusa escrita

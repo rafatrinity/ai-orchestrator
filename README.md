@@ -180,7 +180,9 @@ transição; comentário de autor/review carrega `base_sha`/
 humano é notificado; `READY_TO_MERGE` é vinculado à
 `base_sha` avaliada — `inspect` mostra `ready_to_merge_base_sha`
 e merge exige `revalidate_ready_to_merge()` no consumo, pois a
-base pode mover depois do último recheck pré-transição), lock por missão
+base pode mover depois do último recheck pré-transição;
+checkpoint sem `base_sha` explícita bloqueia fail-closed, sem
+atribuição retroativa), lock por missão
 com fencing token monotônico e heartbeat de renovação durante
 chamada longa (dois executores não executam; takeover/escrita
 obsoleta é recusado antes do efeito seguinte). Revisor ainda fake trava o gate: a

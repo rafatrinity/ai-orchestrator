@@ -49,6 +49,37 @@ def _nonempty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def review_round_cap(review: Any) -> int:
+    """Teto aplicável: 5, ou 6 com exceção registrada válida.
+
+    Exceção é decisão humana registrada no próprio review
+    (``round_cap_exception`` com quem autorizou, data, motivo,
+    referência e ``max_round``): concede **uma** rodada extra,
+    nunca renumera nem vira teto novo. Proveniência da
+    autorização segue autodeclarada até attestation (#15) — a
+    referência aponta onde a decisão consta p/ conferência.
+    """
+    if not isinstance(review, dict):
+        return MAX_REVIEW_ROUNDS
+    exc = review.get("round_cap_exception")
+    if not isinstance(exc, dict):
+        return MAX_REVIEW_ROUNDS
+    max_round = exc.get("max_round")
+    if (
+        not isinstance(max_round, int)
+        or isinstance(max_round, bool)
+        or max_round != MAX_REVIEW_ROUNDS + 1
+        or not _nonempty_str(exc.get("authorized_by"))
+        or not _nonempty_str(exc.get("reason"))
+        or not _nonempty_str(exc.get("ref"))
+        or not isinstance(exc.get("date"), str)
+        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
+                            exc["date"])
+    ):
+        return MAX_REVIEW_ROUNDS
+    return max_round
+
+
 def _one_of(value: Any, allowed: frozenset[str]) -> bool:
     # isinstance antes da pertinência: list/dict são não hashables e
     # "in frozenset" levantaria TypeError em vez de erro de schema.
@@ -150,13 +181,19 @@ def validate_review(review: Any) -> list[str]:
                 f"allowlist: {sorted(KNOWN_FAMILIES)}"
             )
 
+    cap = review_round_cap(review)
+    if "round_cap_exception" in review and cap == MAX_REVIEW_ROUNDS:
+        errors.append(
+            "round_cap_exception: exige authorized_by/reason/ref "
+            "não vazios, date AAAA-MM-DD e max_round="
+            f"{MAX_REVIEW_ROUNDS + 1} (uma rodada extra registrada)")
     round_no = review.get("round")
     if (
         not isinstance(round_no, int)
         or isinstance(round_no, bool)
-        or not 1 <= round_no <= MAX_REVIEW_ROUNDS
+        or not 1 <= round_no <= cap
     ):
-        errors.append(f"round: inteiro entre 1 e {MAX_REVIEW_ROUNDS}")
+        errors.append(f"round: inteiro entre 1 e {cap}")
 
     head_sha = review.get("head_sha")
     if not _nonempty_str(head_sha) or not _FULL_SHA.fullmatch(head_sha):

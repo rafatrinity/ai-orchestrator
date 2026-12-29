@@ -57,7 +57,7 @@ from .evidence import (
     normalize_repo_path,
     parse_nul_paths,
 )
-from .review import evaluate_gate
+from .review import evaluate_gate, review_round_cap
 
 DEFAULT_REVIEW_PATH = ".orchestrator/review.json"
 
@@ -249,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
                     store.record_review_round(
                         args.github_repo, args.pr_number,
                         review.get("round"), reviewed,
+                        max_round=review_round_cap(review),
                     )
             except (StoreError, TypeError, ValueError) as exc:
                 reasons.append(f"round persistido rejeitou o review: {exc}")

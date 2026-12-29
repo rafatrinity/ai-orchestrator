@@ -739,22 +739,30 @@ class Store:
     def record_review_round(
         self, repo: str, pr_number: int, round_no: int, head_sha: str,
         *, now: float | None = None,
+        max_round: int = MAX_REVIEW_ROUNDS,
     ) -> dict[str, Any]:
         """Registra a rodada vinculada a repo+PR+SHA; monotônica.
 
         Mesma rodada+SHA de novo é idempotente; rodada menor que a
         máxima registrada (reset declarado) ou mesma rodada com SHA
-        diferente é conflito. Acima do teto, recusado.
+        diferente é conflito. Acima do teto, recusado — teto só
+        sobe p/ ``MAX+1`` com exceção registrada validada pelo
+        review-gate (``review.review_round_cap``).
         """
+        if (not isinstance(max_round, int)
+                or isinstance(max_round, bool)
+                or not MAX_REVIEW_ROUNDS <= max_round
+                <= MAX_REVIEW_ROUNDS + 1):
+            raise StoreError("max_round fora do teto/exceção válida")
         if not isinstance(repo, str) or not repo.strip():
             raise StoreError("repo obrigatório para registrar rodada")
         if (not isinstance(pr_number, int) or isinstance(pr_number, bool)
                 or pr_number <= 0):
             raise StoreError("pr_number deve ser inteiro positivo")
         if (not isinstance(round_no, int) or isinstance(round_no, bool)
-                or not 1 <= round_no <= MAX_REVIEW_ROUNDS):
+                or not 1 <= round_no <= max_round):
             raise StoreError(
-                f"round deve ser inteiro entre 1 e {MAX_REVIEW_ROUNDS}")
+                f"round deve ser inteiro entre 1 e {max_round}")
         head = _require_head(head_sha, allow_none=False)
         if head_sha != head or not re.fullmatch(r"[0-9a-f]{40}", head):
             raise StoreError("head_sha da rodada deve ser SHA completo (40 hex)")

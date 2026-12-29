@@ -1370,11 +1370,21 @@ class MissionRunner:
         return self._apply_review_checkpoint(task_id, data, pending)
 
     def _apply_review_checkpoint(self, task_id, data, pending):
-        if pending.get("base_sha") not in (None, data.get("base_sha")):
+        # REV-007: vínculo de base é obrigatório e explícito.
+        # Checkpoint legado sem base_sha (ausente/None/inválido)
+        # não ganha a base da missão retroativamente — sem
+        # proveniência verificável do gate, bloqueia fail-closed
+        # antes de qualquer efeito externo/transição.
+        pending_base = pending.get("base_sha")
+        if not isinstance(pending_base, str) \
+                or not _SHA.fullmatch(pending_base) \
+                or pending_base != data.get("base_sha"):
             return self._blocked(
                 task_id, data,
-                "checkpoint de gate vinculado a base divergente da "
-                "missão; fail-closed", notify=True)
+                "checkpoint de gate sem base_sha vinculada "
+                "explícita e igual à da missão (ausente/None/"
+                "inválida/divergente); fail-closed, sem atribuir "
+                "base retroativamente", notify=True)
         moved = self._base_moved_reason(data)
         if moved:
             return self._blocked(task_id, data, moved, notify=True)
@@ -1440,8 +1450,7 @@ class MissionRunner:
             if moved:
                 return self._blocked(task_id, data, moved, notify=True)
             self._transition(task_id, TaskState.READY_TO_MERGE)
-            data["ready_base_sha"] = pending.get("base_sha") \
-                or data["base_sha"]
+            data["ready_base_sha"] = pending["base_sha"]
             data["gate_base_sha"] = data["ready_base_sha"]
             data["pending_review"] = None
             data["pending_review_raw"] = None
