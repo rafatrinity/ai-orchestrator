@@ -51,6 +51,7 @@ jobs:
       contents: read
       checks: read
       issues: read
+      pull-requests: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -66,6 +67,7 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           reviewed="$(python3 -c "import json; print(json.load(open('.orchestrator/review.json')).get('head_sha',''))" 2>/dev/null || true)"
@@ -91,4 +93,5 @@ jobs:
             --changed-since-review-file /tmp/changed-since-review.nul \
             --changed-paths-file /tmp/changed-paths.nul \
             --verify-evidence \
+            --pr-number "$PR_NUMBER" \
             --required-checks "$required"

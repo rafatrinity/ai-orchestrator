@@ -4,7 +4,7 @@ Estado operacional (tarefas, eventos, runs, locks, registros de gate,
 estado de provedores/leases/orçamentos do gateway — schema v2;
 rodadas de review persistidas por PR — schema v3; reservas de
 orçamento/uso por canal — schema v4; missões do walking
-skeleton — schema v6) vive
+skeleton — schema v7) vive
 fora do repositório versionado: o caminho default é
 ``~/.local/state/ai-orchestrator/state.sqlite3`` (ou a variável de
 ambiente ``ORCHESTRATOR_STATE_DB``); testes passam um caminho tmp.
@@ -59,7 +59,7 @@ from .states import (
     transition as _check_transition,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -130,7 +130,9 @@ CREATE TABLE IF NOT EXISTS locks (
     resource TEXT PRIMARY KEY,
     owner TEXT NOT NULL,
     acquired_at REAL NOT NULL,
-    expires_at REAL NOT NULL
+    expires_at REAL NOT NULL,
+    fencing_token INTEGER NOT NULL DEFAULT 0
+        CHECK (fencing_token >= 0)
 );
 CREATE TABLE IF NOT EXISTS gate_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -261,6 +263,10 @@ class GuardRejected(StoreError):
     """Guard gate↔transições reprovou a transição."""
 
 
+class FencingError(StoreError):
+    """Executor com fencing token obsoleto tentou escrever (#33)."""
+
+
 def default_db_path() -> Path:
     env = os.environ.get("ORCHESTRATOR_STATE_DB")
     if env:
@@ -378,6 +384,17 @@ class Store:
                     "UPDATE budget_reservations"
                     " SET authorized_calls = 1"
                     " WHERE reconciled_at IS NULL")
+            # v6 -> v7: fencing token monotônico nos locks (#33).
+            # Lock legado migra com token 0; a próxima aquisição
+            # (takeover ou renovação após expiração) emite token 1+,
+            # e escrita com token 0/obsoleto é recusada.
+            lcols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(locks)")}
+            if lcols and "fencing_token" not in lcols:
+                conn.execute(
+                    "ALTER TABLE locks ADD COLUMN fencing_token"
+                    " INTEGER NOT NULL DEFAULT 0"
+                    " CHECK (fencing_token >= 0)")
             # DDL é todo IF NOT EXISTS (v1 -> v2 só acrescenta tabelas);
             # a versão gravada avança na mesma transação.
             conn.execute(
@@ -575,6 +592,19 @@ class Store:
             (task_id, head_sha),
         ).fetchone()
 
+    def latest_gate(self, task_id: str,
+                    head_sha: str | None) -> dict[str, Any] | None:
+        """Último gate registrado p/ o head exato (leitura pública).
+
+        Consumo de READY_TO_MERGE revalida contra este registro +
+        base atual; estado sozinho nunca autoriza merge.
+        """
+        row = self._latest_gate(task_id, head_sha)
+        if row is None:
+            return None
+        return {"allowed": row["allowed"] == 1,
+                "reasons": json.loads(row["reasons"])}
+
     # -- transições ---------------------------------------------------
 
     def transition(
@@ -585,12 +615,16 @@ class Store:
         run_id: str,
         head_sha: str | None = None,
         now: float | None = None,
+        fence: tuple[str, str, int] | None = None,
     ) -> dict[str, Any]:
         ts = time.time() if now is None else now
         head_sha = _require_head(head_sha, allow_none=True)
         target_state = TaskState(target) if not isinstance(target, TaskState) else target
 
         def _do() -> dict[str, Any]:
+            # Fencing dentro da mesma transação da escrita: executor
+            # obsoleto não transiciona nem com check-then-write.
+            self._assert_fence_locked(fence, now=ts)
             row = self._conn.execute(
                 "SELECT state, head_sha FROM tasks WHERE id = ?", (task_id,)
             ).fetchone()
@@ -691,6 +725,8 @@ class Store:
                 "head_sha": effective_head,
             }
 
+        if fence is not None:
+            self.assert_fence(fence, now=ts)
         return self._run_once(
             run_id, "transition",
             {"task_id": task_id, "target": target_state.value,
@@ -703,22 +739,30 @@ class Store:
     def record_review_round(
         self, repo: str, pr_number: int, round_no: int, head_sha: str,
         *, now: float | None = None,
+        max_round: int = MAX_REVIEW_ROUNDS,
     ) -> dict[str, Any]:
         """Registra a rodada vinculada a repo+PR+SHA; monotônica.
 
         Mesma rodada+SHA de novo é idempotente; rodada menor que a
         máxima registrada (reset declarado) ou mesma rodada com SHA
-        diferente é conflito. Acima do teto, recusado.
+        diferente é conflito. Acima do teto, recusado — teto só
+        sobe p/ ``MAX+1`` com exceção registrada validada pelo
+        review-gate (``review.review_round_cap``).
         """
+        if (not isinstance(max_round, int)
+                or isinstance(max_round, bool)
+                or not MAX_REVIEW_ROUNDS <= max_round
+                <= MAX_REVIEW_ROUNDS + 1):
+            raise StoreError("max_round fora do teto/exceção válida")
         if not isinstance(repo, str) or not repo.strip():
             raise StoreError("repo obrigatório para registrar rodada")
         if (not isinstance(pr_number, int) or isinstance(pr_number, bool)
                 or pr_number <= 0):
             raise StoreError("pr_number deve ser inteiro positivo")
         if (not isinstance(round_no, int) or isinstance(round_no, bool)
-                or not 1 <= round_no <= MAX_REVIEW_ROUNDS):
+                or not 1 <= round_no <= max_round):
             raise StoreError(
-                f"round deve ser inteiro entre 1 e {MAX_REVIEW_ROUNDS}")
+                f"round deve ser inteiro entre 1 e {max_round}")
         head = _require_head(head_sha, allow_none=False)
         if head_sha != head or not re.fullmatch(r"[0-9a-f]{40}", head):
             raise StoreError("head_sha da rodada deve ser SHA completo (40 hex)")
@@ -763,7 +807,8 @@ class Store:
     # -- missões (walking skeleton, issue #16) -------------------------
 
     def save_mission(self, task_id: str, repo: str, issue_number: int,
-                     data: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
+                     data: dict[str, Any], *, now: float | None = None,
+                     fence: tuple[str, str, int] | None = None) -> dict[str, Any]:
         """Upsert do registro operacional da missão (JSON validado pelo runner)."""
         if self.get_task(task_id) is None:
             raise StoreError(f"tarefa inexistente: {task_id!r}")
@@ -777,6 +822,7 @@ class Store:
         ts = time.time() if now is None else now
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
+            self._assert_fence_locked(fence, now=ts)
             self._conn.execute(
                 "INSERT INTO missions (task_id, repo, issue_number, data,"
                 " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
@@ -791,6 +837,7 @@ class Store:
         self, task_id: str, repo: str, issue_number: int,
         data: dict[str, Any], *, head_sha: str, gate: GateResult,
         pr_number: int, round_no: int, now: float | None = None,
+        fence: tuple[str, str, int] | None = None,
     ) -> dict[str, Any]:
         """Checkpoint de review atômico: missão + gate + rodada.
 
@@ -819,6 +866,7 @@ class Store:
         if started:
             self._conn.execute("BEGIN IMMEDIATE")
         try:
+            self._assert_fence_locked(fence, now=ts)
             task = self.get_task(task_id)
             if task is None:
                 raise StoreError(f"tarefa inexistente: {task_id!r}")
@@ -931,3 +979,96 @@ class Store:
         if row is None or row["expires_at"] <= ts:
             return None
         return row["owner"]
+
+
+    # -- lock com fencing (#33) ---------------------------------------
+    #
+    # Lock comum (acquire_lock) só exclui; fencing invalida a
+    # escrita de quem perdeu o lock: cada takeover emite token
+    # monotônico maior e toda escrita da missão confere
+    # (resource, owner, token) vigente na mesma transação.
+
+    @staticmethod
+    def _check_lock_args(resource: str, owner: str,
+                         ttl_seconds: float) -> None:
+        if (isinstance(ttl_seconds, bool)
+                or not isinstance(ttl_seconds, (int, float))
+                or not math.isfinite(ttl_seconds) or ttl_seconds <= 0):
+            raise StoreError("ttl_seconds deve ser finito e positivo")
+        for name, value in (("resource", resource), ("owner", owner)):
+            if not isinstance(value, str) or not value.strip():
+                raise StoreError(f"{name} do lock obrigatório e não vazio")
+
+    def acquire_fenced_lock(
+        self, resource: str, owner: str, *, ttl_seconds: float,
+        now: float | None = None,
+    ) -> int | None:
+        """Token de fencing se adquiriu/renovou; None se outro vigente.
+
+        Renovação do dono vigente mantém o token; takeover de lock
+        expirado (ou reaquisição após expiração, mesmo dono) emite
+        token+1 — escrita com token anterior é obsoleta.
+        """
+        self._check_lock_args(resource, owner, ttl_seconds)
+        ts = time.time() if now is None else now
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute(
+                "SELECT owner, expires_at, fencing_token FROM locks"
+                " WHERE resource = ?", (resource,)).fetchone()
+            if row is not None and row["expires_at"] > ts:
+                if row["owner"] != owner:
+                    return None
+                token = int(row["fencing_token"]) or 1
+                self._conn.execute(
+                    "UPDATE locks SET expires_at = ?, fencing_token = ?"
+                    " WHERE resource = ?",
+                    (ts + ttl_seconds, token, resource))
+                return token
+            token = (int(row["fencing_token"]) + 1) if row else 1
+            self._conn.execute(
+                "INSERT INTO locks (resource, owner, acquired_at,"
+                " expires_at, fencing_token) VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(resource) DO UPDATE SET"
+                " owner = excluded.owner,"
+                " acquired_at = excluded.acquired_at,"
+                " expires_at = excluded.expires_at,"
+                " fencing_token = excluded.fencing_token",
+                (resource, owner, ts, ts + ttl_seconds, token))
+            return token
+
+    def _assert_fence_locked(
+            self, fence: tuple[str, str, int] | None, *,
+            now: float) -> None:
+        if fence is None:
+            return
+        resource, owner, token = fence
+        row = self._conn.execute(
+            "SELECT owner, expires_at, fencing_token FROM locks"
+            " WHERE resource = ?", (resource,)).fetchone()
+        if row is None or row["owner"] != owner \
+                or int(row["fencing_token"]) != token \
+                or row["expires_at"] <= now:
+            raise FencingError(
+                f"fencing obsoleto p/ {resource}: executor não é o "
+                "dono vigente do lock; escrita recusada")
+
+    def assert_fence(self, fence: tuple[str, str, int], *,
+                     now: float | None = None) -> None:
+        ts = time.time() if now is None else now
+        self._assert_fence_locked(fence, now=ts)
+
+    def release_fenced_lock(self, resource: str, owner: str,
+                            token: int) -> bool:
+        """Só o dono com o token vigente libera.
+
+        A linha fica como tombstone expirado (não DELETE): o token
+        é monotônico para sempre, próximo acquire emite token+1 e
+        escrita obsoleta nunca volta a casar por reset do contador.
+        """
+        with self._conn:
+            cur = self._conn.execute(
+                "UPDATE locks SET expires_at = 0 WHERE resource = ?"
+                " AND owner = ? AND fencing_token = ?"
+                " AND expires_at > 0", (resource, owner, token))
+            return cur.rowcount == 1

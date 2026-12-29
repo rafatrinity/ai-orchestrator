@@ -33,7 +33,7 @@ class MissionTest(unittest.TestCase):
         self.gateway = ProviderGateway.from_profile(
             self.store, self.profile, clock=lambda: 1000.0)
         self.github = FakeGitHubClient(
-            {(REPO, 16): {"number": 16, "state": "open", "title": "x"}})
+            {(REPO, 16): {"number": 16, "state": "open", "title": "x", "body": "escopo"}})
         self.adapters = {
             "fake-google": FakeAgentAdapter(),
             "fake-anthropic": FakeAgentAdapter(),
@@ -593,6 +593,10 @@ class PreMissionGateTest(unittest.TestCase):
             self.adapters["groq-gpt-oss"] = self._real_adapter(
                 review_items=review_items)
         self.github.changed = changed if changed is not None else []
+        # #33: base remota fixada = HEAD do repo local do adaptador.
+        self.github.branch_shas[(REPO, "main")] = subprocess.run(
+            ["git", "-C", str(self._repo()), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True).stdout.strip()
         return MissionRunner(
             self.store, self.gateway, self.github, self.adapters,
             self.profile, clock=lambda: 1000.0,
@@ -651,6 +655,90 @@ class PreMissionGateTest(unittest.TestCase):
         self.assertFalse(result["cost"]["simulated"])
         self.assertEqual(result["cost"]["requests"], 2)
         self.assertEqual(result["cost"]["fake_requests"], 0)
+
+    def test_ready_bound_to_base_move_after_recheck_no_merge(self):
+        # Rodada 4 PR #35: janela residual — base move DEPOIS do
+        # recheck pré-transição/READY. Estado segue READY, mas a
+        # autorização é vinculada à base avaliada e o consumo
+        # revalida: base nova não autoriza merge.
+        runner = self._real_runner()
+        created = runner.create("bound1", REPO, 16)
+        with self._stub_gemini_network():
+            result = runner.run("bound1")
+        self.assertEqual(result["state"], "READY_TO_MERGE", result)
+        self.assertEqual(result["gate_base_sha"], created["base_sha"])
+        self.assertEqual(result["ready_base_sha"], created["base_sha"])
+        self.assertEqual(result["ready_to_merge_base_sha"],
+                         created["base_sha"])
+        self.assertTrue(result["merge_requires_base_revalidation"])
+        self.assertFalse(
+            result["merge_authorization"]["authorized"])
+        ok = runner.revalidate_ready_to_merge("bound1")
+        self.assertTrue(ok["valid_for_merge"], ok)
+        self.assertEqual(ok["current_base_sha"], created["base_sha"])
+        # Base move após a transição (janela que nenhum recheck
+        # pré-transição fecha): consumo não autoriza.
+        self.github.branch_shas[(REPO, "main")] = "f" * 40
+        stale = runner.revalidate_ready_to_merge("bound1")
+        self.assertFalse(stale["valid_for_merge"], stale)
+        self.assertEqual(stale["bound_base_sha"], created["base_sha"])
+        self.assertEqual(stale["current_base_sha"], "f" * 40)
+        self.assertIn("não vale", stale["reason"])
+        # Inspect continua mostrando o vínculo, nunca autorização
+        # em branco pelo estado.
+        info = runner.inspect("bound1")
+        self.assertEqual(info["state"], "READY_TO_MERGE")
+        self.assertFalse(info["merge_authorization"]["authorized"])
+
+    def test_checkpoint_without_base_sha_fail_closed(self):
+        # REV-007 rodada 5: checkpoint legado sem base_sha
+        # (None/ausente/inválida) não recebe a base da missão
+        # retroativamente — bloqueia sem comentário/transição.
+        for variant in ("none", "missing", "invalid"):
+            with self.subTest(variant=variant):
+                task = f"nobase-{variant}"
+                self.runner.create(task, REPO, 16)
+                result = self.runner.run(task, max_steps=5)
+                self.assertEqual(result["state"], "IN_REVIEW")
+                # CI pendente só na reconsulta do checkpoint
+                # estaciona o pending p/ adulterar a base antes
+                # da aplicação (checkpoint legado).
+                original_checks = self.github.checks
+
+                def queued_at_checkpoint(repo, head_sha):
+                    data_now = self.store.get_mission(task)["data"]
+                    if data_now.get("pending_review"):
+                        return {"verify": "queued"}
+                    return original_checks(repo, head_sha)
+
+                self.github.checks = queued_at_checkpoint
+                result = self.runner.resume(task)
+                self.assertEqual(result["state"], "IN_REVIEW")
+                self.github.checks = original_checks
+                mission = self.store.get_mission(task)
+                data = mission["data"]
+                self.assertIsNotNone(data.get("pending_review"))
+                if variant == "none":
+                    data["pending_review"]["base_sha"] = None
+                elif variant == "missing":
+                    data["pending_review"].pop("base_sha", None)
+                else:
+                    data["pending_review"]["base_sha"] = "curto"
+                self.store.save_mission(
+                    task, mission["repo"], mission["issue_number"],
+                    data)
+                comments_before = len(self.github.comments)
+                result = self.runner.resume(task)
+                self.assertEqual(result["state"], "IN_REVIEW", result)
+                self.assertIn("sem base_sha vinculada",
+                              result["blocked_reason"])
+                self.assertTrue(result["notify_human"])
+                self.assertEqual(len(self.github.comments),
+                                 comments_before)
+                self.assertFalse(any(
+                    f"mission:{task}:review:" in marker
+                    for (_repo, _number, marker)
+                    in self.github.comments))
 
     def test_fake_under_real_identity_never_ready(self):
         runner = self._real_runner(fake_under_real=True)
@@ -716,3 +804,273 @@ class PreMissionGateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MissionIntegrityTest(unittest.TestCase):
+    """#33: get_issue fail-closed, base_sha, lock/fencing."""
+
+    setUp = MissionTest.setUp
+    tearDown = MissionTest.tearDown
+
+    def test_create_incomplete_issue_fails_no_task(self):
+        self.github.issues[(REPO, 16)] = {"number": 16, "title": "x"}
+        with self.assertRaises(MissionError):
+            self.runner.create("bad1", REPO, 16)
+        self.assertIsNone(self.store.get_task("bad1"))
+
+    def test_get_issue_failure_author_never_called_no_budget(self):
+        self.runner.create("g1", REPO, 16)
+        original = self.github.get_issue
+        self.github.get_issue = lambda repo, number: (_ for _ in ()).throw(
+            RuntimeError("rede caiu"))
+        try:
+            result = self.runner.run("g1")
+        finally:
+            self.github.get_issue = original
+        self.assertEqual(result["state"], "IN_PROGRESS")
+        self.assertIn("get_issue", result["blocked_reason"])
+        self.assertEqual(
+            sum(a.author_calls for a in self.adapters.values()), 0)
+        self.assertEqual(result["cost"]["requests"], 0)
+        self.assertEqual(result["cost"]["fake_requests"], 0)
+
+    def test_base_moved_before_author_blocks_no_pr(self):
+        created = self.runner.create("b1", REPO, 16)
+        self.assertEqual(len(created["base_sha"]), 40)
+        self.github.branch_shas[(REPO, "main")] = "f" * 40
+        result = self.runner.run("b1")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        self.assertEqual(
+            sum(a.author_calls for a in self.adapters.values()), 0)
+        self.assertEqual(len(self.github.prs), 0)
+
+    def test_base_moved_before_review_blocks_reviewer(self):
+        self.runner.create("b2", REPO, 16)
+        result = self.runner.run("b2", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.github.branch_shas[(REPO, "main")] = "e" * 40
+        result = self.runner.resume("b2")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertEqual(
+            sum(a.review_calls for a in self.adapters.values()), 0)
+
+    def test_lock_other_executor_does_not_execute(self):
+        self.runner.create("l1", REPO, 16)
+        token = self.store.acquire_fenced_lock(
+            "mission:l1", "outro-executor", ttl_seconds=60, now=1000.0)
+        self.assertIsNotNone(token)
+        result = self.runner.run("l1")
+        self.assertTrue(result["lock_blocked"])
+        self.assertEqual(result["state"], "PROPOSED")
+        self.assertEqual(
+            sum(a.author_calls for a in self.adapters.values()), 0)
+        self.store.release_fenced_lock("mission:l1", "outro-executor",
+                                       token)
+        result = self.runner.resume("l1")
+        self.assertEqual(result["state"], "ESCALATED")  # fake
+
+    def test_stale_executor_write_refused_after_takeover(self):
+        from orchestrator.store import FencingError
+        self.runner.create("l2", REPO, 16)
+        with self.runner._mission_lock("l2") as acquired:
+            self.assertTrue(acquired)
+            # Lock expira e outro executor assume com token maior.
+            token = self.store.acquire_fenced_lock(
+                "mission:l2", "novo-executor", ttl_seconds=60,
+                now=1000.0 + self.runner.lock_ttl_seconds + 1)
+            self.assertIsNotNone(token)
+            data = self.runner.inspect("l2")
+            with self.assertRaises(FencingError):
+                self.runner._save("l2", dict(data))
+            with self.assertRaises(FencingError):
+                self.runner._transition(
+                    "l2", __import__("orchestrator.states",
+                                     fromlist=["TaskState"]).TaskState.CONSENSUS)
+
+
+class MissionLeaseBaseRaceTest(unittest.TestCase):
+    """Rodada 2 PR #35: heartbeat/takeover e TOCTOU da base."""
+
+    setUp = MissionTest.setUp
+    tearDown = MissionTest.tearDown
+
+    def test_heartbeat_renews_lock_during_long_author(self):
+        import time as _time
+        self.runner.clock = _time.time
+        self.runner.lock_ttl_seconds = 0.3
+        seen = {}
+
+        def make_slow(adapter):
+            original = adapter.author
+
+            def slow_author(ctx):
+                _time.sleep(0.9)  # > TTL: sem heartbeat, takeover
+                seen["takeover"] = self.store.acquire_fenced_lock(
+                    "mission:hb1", "outro-executor", ttl_seconds=60)
+                return original(ctx)
+            return slow_author
+
+        for adapter in self.adapters.values():
+            adapter.author = make_slow(adapter)
+        self.runner.create("hb1", REPO, 16)
+        result = self.runner.run("hb1", max_steps=4)
+        self.assertIsNone(seen["takeover"])
+        self.assertEqual(result["state"], "CI_PENDING")
+
+    def test_takeover_during_author_no_external_effects(self):
+        from orchestrator.store import FencingError
+        def make_hostile(adapter):
+            original = adapter.author
+
+            def hostile_author(ctx):
+                # Lock expira e outro executor assume no meio da
+                # chamada; ao voltar, fence recusa antes de PR.
+                self.store.acquire_fenced_lock(
+                    "mission:tk1", "novo-executor", ttl_seconds=60,
+                    now=1000.0 + self.runner.lock_ttl_seconds + 1)
+                return original(ctx)
+            return hostile_author
+
+        for adapter in self.adapters.values():
+            adapter.author = make_hostile(adapter)
+        self.runner.create("tk1", REPO, 16)
+        with self.assertRaises(FencingError):
+            self.runner.run("tk1", max_steps=4)
+        self.assertEqual(len(self.github.prs), 0)
+        self.assertEqual(len(self.github.comments), 0)
+
+    def test_base_moves_during_pr_creation_blocks(self):
+        original = self.github.ensure_pr
+
+        def moving_pr(repo, branch, base, title, body):
+            self.github.branch_shas[(repo, base)] = "f" * 40
+            return original(repo, branch, base, title, body)
+
+        self.github.ensure_pr = moving_pr
+        self.runner.create("bc1", REPO, 16)
+        result = self.runner.run("bc1", max_steps=4)
+        self.assertNotEqual(result["state"], "CI_PENDING")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertEqual(len(self.github.comments), 0)
+
+    def test_base_moves_during_review_comment_no_transition(self):
+        created = self.runner.create("bc2", REPO, 16)
+        result = self.runner.run("bc2", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        original = self.github.comment_once
+        bodies = []
+
+        def moving_comment(repo, number, marker, body):
+            out = original(repo, number, marker, body)
+            if ":review:" in marker:
+                bodies.append(body)
+                self.github.branch_shas[(repo, "main")] = "e" * 40
+            return out
+
+        self.github.comment_once = moving_comment
+        result = self.runner.resume("bc2")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertIn("apagado", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        # Comentário carregava base/head e foi apagado: nada
+        # obsoleto fica no PR como se valesse p/ a base nova.
+        self.assertIn(f"base_sha: {created['base_sha']}", bodies[0])
+        self.assertIn(f"head_sha: {result['head_sha']}", bodies[0])
+        self.assertFalse(any(
+            ":review:" in marker
+            for (_repo, _number, marker) in self.github.comments))
+
+    def test_base_moves_after_review_comment_hook_deletes(self):
+        self.runner.create("bc4", REPO, 16)
+        result = self.runner.run("bc4", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+
+        def move_after(step):
+            if step == "review_comment":
+                self.github.branch_shas[(REPO, "main")] = "e" * 40
+
+        self.runner.after_external = move_after
+        result = self.runner.resume("bc4")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("apagado", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        self.assertFalse(any(
+            ":review:" in marker
+            for (_repo, _number, marker) in self.github.comments))
+
+    def test_base_moves_during_author_comment_deletes(self):
+        self.runner.create("bc5", REPO, 16)
+        original = self.github.comment_once
+
+        def moving_comment(repo, number, marker, body):
+            out = original(repo, number, marker, body)
+            if ":author:" in marker:
+                self.assertIn("base_sha: ", body)
+                self.assertIn("head_sha: ", body)
+                self.github.branch_shas[(repo, "main")] = "e" * 40
+            return out
+
+        self.github.comment_once = moving_comment
+        result = self.runner.run("bc5", max_steps=4)
+        self.assertNotEqual(result["state"], "CI_PENDING")
+        self.assertIn("apagado", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        self.assertEqual(len(self.github.comments), 0)
+
+    def test_stale_comment_delete_failure_blocks_notifies(self):
+        self.runner.create("bc6", REPO, 16)
+        result = self.runner.run("bc6", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        original = self.github.comment_once
+
+        def moving_comment(repo, number, marker, body):
+            out = original(repo, number, marker, body)
+            if ":review:" in marker:
+                self.github.branch_shas[(repo, "main")] = "e" * 40
+            return out
+
+        self.github.comment_once = moving_comment
+        self.github.delete_comment = lambda *a: (_ for _ in ()).throw(
+            RuntimeError("delete caiu"))
+        result = self.runner.resume("bc6")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("não pôde ser apagado", result["blocked_reason"])
+        self.assertIn("correção manual", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        self.assertTrue(any(
+            ":review:" in marker
+            for (_repo, _number, marker) in self.github.comments))
+
+    def test_base_moves_during_ci_check_no_review_comment(self):
+        # REV-004 rodada 3: base move DURANTE o _ci_status do
+        # checkpoint (depois da conferência inicial, antes do
+        # comment_once). Determinístico: só move quando já existe
+        # pending_review gravado — ou seja, na reconsulta de CI
+        # do _apply_review_checkpoint, a última antes do efeito.
+        self.runner.create("bc3", REPO, 16)
+        result = self.runner.run("bc3", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        original = self.github.checks
+        moved = {"done": False}
+
+        def moving_checks(repo, head_sha):
+            out = original(repo, head_sha)
+            data = self.store.get_mission("bc3")["data"]
+            if data.get("pending_review") and not moved["done"]:
+                moved["done"] = True
+                self.github.branch_shas[(repo, "main")] = "d" * 40
+            return out
+
+        self.github.checks = moving_checks
+        result = self.runner.resume("bc3")
+        self.assertTrue(moved["done"])
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        # Nenhum comentário de review sobre base movida.
+        self.assertFalse(any(
+            ":review:" in marker
+            for (_repo, _number, marker) in self.github.comments))

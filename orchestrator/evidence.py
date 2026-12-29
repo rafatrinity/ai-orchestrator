@@ -11,6 +11,11 @@ confere existência contra uma fonte externa injetável:
   intermediário sem checks bloqueia, fail-closed. Só check-runs
   contam — legacy commit statuses não são consultados;
 - ``DEFERRED_TO_ISSUE``: a issue existe (e é issue, não PR);
+- ``round_cap_exception`` (rodada acima do teto): o comentário
+  de evidência existe, é do owner do repo
+  (``author_association=OWNER``), está no próprio PR e carrega
+  o marcador ``round-cap-exception: max_round=N`` —
+  autodeclaração de autorização humana não basta (REV-008);
 - ``docs_sync=SYNCED``: conferido contra o diff — diff com código/
   configuração sem nenhum arquivo de documentação bloqueia;
 - CI verde: checks exigidos (configuráveis, vindos do perfil) com
@@ -75,6 +80,12 @@ class EvidenceVerifier(Protocol):
 
     def check_conclusions(self, sha: str) -> dict[str, str | None]:
         """Nome do check -> conclusão mais recente (None = rodando)."""
+        ...
+
+    def round_cap_exception_comment(
+            self, comment_id: int) -> dict[str, Any] | None:
+        """Comentário normalizado (``normalize_issue_comment``)
+        ou None se não existe."""
         ...
 
 
@@ -169,17 +180,147 @@ def checks_reasons(
     return reasons
 
 
+def normalize_issue_comment(
+        payload: Any, repo: str) -> dict[str, Any]:
+    """Normaliza comentário da API de issues p/ conferência.
+
+    ``issue_number`` só sai se ``issue_url`` apontar exatamente
+    ``/repos/{repo}/issues/{n}`` — comentário de outro repo ou
+    URL malformada vira ``None`` e bloqueia na conferência.
+    Payload sem autor/associação/corpo utilizáveis levanta
+    ``EvidenceError`` (fail-closed, nunca "provavelmente ok").
+    """
+    if not isinstance(payload, dict):
+        raise EvidenceError("resposta inesperada ao consultar comentário")
+    user = payload.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    association = payload.get("author_association")
+    body = payload.get("body")
+    if not isinstance(login, str) or not login \
+            or not isinstance(association, str) or not association \
+            or not isinstance(body, str):
+        raise EvidenceError(
+            "comentário sem autor/associação/corpo conferíveis")
+    issue_number = None
+    issue_url = payload.get("issue_url")
+    if isinstance(issue_url, str):
+        match = re.fullmatch(
+            r"https://[^/]+/repos/" + re.escape(repo)
+            + r"/issues/([0-9]+)", issue_url)
+        if match:
+            issue_number = int(match.group(1))
+    return {
+        "login": login,
+        "author_association": association,
+        "issue_number": issue_number,
+        "body": body,
+        "repo_owner": repo.split("/", 1)[0],
+    }
+
+
+def round_cap_exception_reasons(
+    review: Any,
+    verifier: EvidenceVerifier,
+    *,
+    pr_number: int | None = None,
+) -> list[str]:
+    """Exceção de teto só vale com evidência verificada (REV-008).
+
+    Sem exceção declarada, nada a conferir. Com exceção, exige
+    comentário existente no próprio PR, do owner do repo
+    (login == owner e ``author_association=OWNER``), com o
+    marcador da autorização no corpo. Qualquer ausência,
+    divergência ou erro de consulta bloqueia fail-closed —
+    quem tem push não se concede rodada extra autodeclarando.
+    """
+    if not isinstance(review, dict) \
+            or "round_cap_exception" not in review:
+        return []
+    exc = review.get("round_cap_exception")
+    evidence = exc.get("evidence") if isinstance(exc, dict) else None
+    if not isinstance(exc, dict) or not isinstance(evidence, dict) \
+            or evidence.get("type") != "github_issue_comment" \
+            or not isinstance(evidence.get("pr_number"), int) \
+            or isinstance(evidence.get("pr_number"), bool) \
+            or evidence["pr_number"] <= 0 \
+            or not isinstance(evidence.get("comment_id"), int) \
+            or isinstance(evidence.get("comment_id"), bool) \
+            or evidence["comment_id"] <= 0 \
+            or not isinstance(exc.get("max_round"), int) \
+            or isinstance(exc.get("max_round"), bool):
+        return [
+            "round_cap_exception sem evidence conferível "
+            "{type: github_issue_comment, pr_number, comment_id}; "
+            "autodeclaração não concede rodada extra, fail-closed"]
+    if not isinstance(pr_number, int) or isinstance(pr_number, bool) \
+            or pr_number <= 0:
+        return [
+            "round_cap_exception sem PR informado p/ conferir a "
+            "evidência (--pr-number); fail-closed"]
+    if evidence["pr_number"] != pr_number:
+        return [
+            f"round_cap_exception: evidência é do PR "
+            f"#{evidence['pr_number']}, não deste PR #{pr_number}; "
+            "autorização de outro PR não vale"]
+    fetch = getattr(verifier, "round_cap_exception_comment", None)
+    if fetch is None:
+        return [
+            "verificador sem round_cap_exception_comment p/ "
+            "conferir a exceção de teto; fail-closed"]
+    try:
+        comment = fetch(evidence["comment_id"])
+    except EvidenceError as exc_err:
+        return [
+            f"round_cap_exception: consulta do comentário de "
+            f"evidência falhou ({exc_err}); fail-closed"]
+    if comment is None:
+        return [
+            f"round_cap_exception: comentário de evidência "
+            f"{evidence['comment_id']} inexistente; fail-closed"]
+    reasons: list[str] = []
+    owner = comment.get("repo_owner")
+    login = comment.get("login")
+    if not isinstance(owner, str) or not owner \
+            or not isinstance(login, str) \
+            or login.casefold() != owner.casefold():
+        reasons.append(
+            f"round_cap_exception: comentário de evidência não é "
+            f"do owner do repo (autor: {login!r}, owner: "
+            f"{owner!r}); rodada extra exige decisão do owner")
+    if comment.get("author_association") != "OWNER":
+        reasons.append(
+            "round_cap_exception: author_association do "
+            f"comentário de evidência é "
+            f"{comment.get('author_association')!r}, não OWNER")
+    if comment.get("issue_number") != pr_number:
+        reasons.append(
+            f"round_cap_exception: comentário de evidência está "
+            f"em #{comment.get('issue_number')!r}, não neste PR "
+            f"#{pr_number}")
+    marker = f"round-cap-exception: max_round={exc['max_round']}"
+    body = comment.get("body")
+    if not isinstance(body, str) or marker not in body:
+        reasons.append(
+            f"round_cap_exception: comentário de evidência sem o "
+            f"marcador {marker!r}; comentário qualquer do owner "
+            "não é autorização de rodada extra")
+    return reasons
+
+
 def evidence_reasons(
     review: Any,
     verifier: EvidenceVerifier,
     *,
     head_sha: str,
     required_checks: list[str],
+    pr_number: int | None = None,
 ) -> list[str]:
-    """Existência real das dispositions FIXED_IN_PR/DEFERRED_TO_ISSUE."""
+    """Existência real das dispositions FIXED_IN_PR/DEFERRED_TO_ISSUE
+    e da evidência de ``round_cap_exception``, se declarada."""
     if not isinstance(review, dict) or not isinstance(review.get("items"), list):
         return []  # schema inválido já bloqueia no gate de forma
-    reasons: list[str] = []
+    reasons: list[str] = list(round_cap_exception_reasons(
+        review, verifier, pr_number=pr_number))
     for item in review["items"]:
         if not isinstance(item, dict):
             continue
@@ -298,6 +439,20 @@ class GitHubEvidenceVerifier:
         # A API de issues também devolve PRs; deferir para um PR não
         # é deferir para uma issue.
         return "pull_request" not in body
+
+    def round_cap_exception_comment(
+            self, comment_id: int) -> dict[str, Any] | None:
+        if not isinstance(comment_id, int) \
+                or isinstance(comment_id, bool) or comment_id <= 0:
+            return None
+        status, body = self._get(f"/issues/comments/{comment_id}")
+        if status == 404:
+            return None
+        if status != 200:
+            raise EvidenceError(
+                f"resposta inesperada ao consultar comentário "
+                f"{comment_id}")
+        return normalize_issue_comment(body, self._repo)
 
     def check_conclusions(self, sha: str) -> dict[str, str | None]:
         # Paginação completa: >100 check-runs não pode truncar o

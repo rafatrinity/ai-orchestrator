@@ -32,6 +32,16 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
    fechadas e uma recomendação. Teto de 5 rodadas de revisão por PR (decisão de Rafael em
    2026-12-29, ADR 0002: nits + LICENSE tardia estouraram 3 sem
    impasse; escalação por não-convergência continua valendo).
+   Exceção: uma rodada extra (6ª) só com decisão humana registrada
+   no `review.json` (`round_cap_exception`: quem, data, motivo,
+   referência, `max_round=6`) **e evidência verificável**
+   (`evidence`: comentário do GitHub no próprio PR, conferido via
+   API — autor é o owner do repo, `author_association=OWNER`,
+   marcador `round-cap-exception: max_round=6` no corpo; sem
+   evidência conferida o gate bloqueia fail-closed, autodeclaração
+   não concede rodada extra — REV-008) — nunca renumerar p/ furar
+   o teto nem virar teto novo (primeiro uso: PR #35, Rafael em
+   2026-12-29, corrigir REV-007 com residual TOCTOU p/ o App #5).
 6. **Revisão às cegas primeiro.** O revisor recebe primeiro issue +
    ADR/contratos + diff + logs reais de CI; a justificativa do autor
    só depois do veredito inicial.
@@ -83,7 +93,10 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     ADR 0002).** O gate confere existência, não só forma:
     `FIXED_IN_PR` exige commit existente, ancestral do head e
     checks exigidos verdes nele; `DEFERRED_TO_ISSUE` exige issue
-    existente; `docs_sync=SYNCED` é conferido contra o diff (código
+    existente; `round_cap_exception` exige comentário de evidência
+    do owner no próprio PR conferido via API (autor/associação/
+    marcador, REV-008); `docs_sync=SYNCED` é conferido contra o
+    diff (código
     sem docs bloqueia); CI verde são os checks exigidos do perfil
     no SHA exato, consultados — não booleano declarado; `round` é
     persistido no store, monotônico por repo+PR+SHA. Verificador
@@ -283,6 +296,70 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     só status de execução conhecido; rerun novo `queued` (sem
     timestamps, id maior) é o check mais recente e esconde
     sucesso antigo nos dois clientes de check-runs.
+
+19. **Governança do verificador + integridade da missão (issues
+    #32/#33, review geral 2).** Deny de governança inclui
+    `scripts/verify.sh`, `pyproject.toml`, `.orchestrator/*`,
+    `.gitattributes` e `.gitmodules`, além dos anteriores: o
+    agente não edita o que decide se o trabalho está correto.
+    Sync-back do sandbox valida governança contra o seed antes de
+    espelhar — verify que modifica/apaga/cria governança não
+    sincroniza nada de volta (`ORCH_GOVERNANCE_SYNC_DENIED`), e
+    verify/commit recusam governança divergente da `base_sha`;
+    sync nunca escreve através de symlink do destino nem de
+    symlink de pai (link é removido e recriado, abertura
+    `O_NOFOLLOW` — arquivo que substitui symlink p/ governança
+    no sandbox, ou diretório que substitui pai symlink p/
+    `scripts/`, não escreve nela no host depois do guard) e
+    symlink de diretório dentro de governança entra no snapshot
+    comparado.
+    Git do harness é plumbing isolado: worktree `--no-checkout`
+    populado por `ls-tree`/`cat-file` da base (sem smudge filter,
+    sem post-checkout hook, sem copytree), commit por
+    `hash-object --no-filters` + `update-index` + `commit-tree`
+    (sem clean filter/hook), diff `--no-textconv --no-ext-diff`,
+    `core.hooksPath=/dev/null` e config global/systema fora.
+    Missão só avança com issue completa (`get_issue` fail-closed:
+    number/state/title/body conferidos antes de adquirir canal —
+    falha não chama adaptador nem consome orçamento) e com
+    `base_sha` remota fixada na criação, reconferida antes e
+    depois de cada efeito externo de autor/PR/review/gate —
+    inclusive depois da reconsulta de CI do checkpoint, antes
+    do comentário de review — e contra o `base_sha` capturado
+    pelo GitHub no PR (TOCTOU entre conferir a branch e abrir o
+    PR/comentar não transiciona nem comenta sobre base movida):
+    comentário de autor/review carrega `base_sha`/`head_sha` e,
+    se a base mover durante/depois do `comment_once` (inclusive
+    exceção ambígua do POST ou hook pós-efeito, e na reconferência
+    final antes de transicionar), o comentário obsoleto é apagado
+    do PR (`delete_comment` por marker, mesmo lock do
+    `comment_once`; falha ao apagar bloqueia com correção manual
+    explícita) e a missão bloqueia com notificação, sem
+    transicionar (rebase+reteste ou escalação humana, nunca gate
+    sobre diff velho). Janela residual: base pode mover depois do
+    último recheck imediatamente anterior à transição — nenhum
+    recheck fecha isso. Semântica correta: `READY_TO_MERGE` é
+    autorização **vinculada** à `base_sha` avaliada
+    (`gate_base_sha`/`ready_base_sha` no checkpoint e no
+    `inspect`, com `merge_requires_base_revalidation` e
+    `merge_authorization.authorized=false` — estado sozinho nunca
+    autoriza merge); consumo/merge exige
+    `revalidate_ready_to_merge()` no ato, conferindo estado,
+    gate `allowed` p/ o head exato, gate sobre a base vinculada
+    e base atual == vinculada — base movida/indisponível depois
+    do recheck/transição não autoriza merge (fail-closed,
+    rebase+reteste/escalação), e autorização humana/App (#5)
+    segue separada. Checkpoint de gate sem `base_sha` explícita
+    (ausente/`None`/inválida/divergente da missão) bloqueia
+    fail-closed antes de efeito/transição — base nunca é
+    atribuída retroativamente a checkpoint sem proveniência.
+    Lock por missão com fencing token monotônico (store
+    schema v7, tombstone sem reset) e heartbeat de renovação
+    durante chamada longa/efeito externo: TTL não vence no meio
+    p/ outro executor assumir, takeover detectado recusa escrita
+    e efeito seguinte, fence é conferido antes de cada efeito
+    externo e escrita de executor obsoleto — save, transição e
+    checkpoint de review — é recusada na mesma transação.
 
 ## Autonomia e merge (estado atual)
 

@@ -58,6 +58,50 @@ class ValidateReviewTest(unittest.TestCase):
             review["round"] = good
             self.assertEqual(validate_review(review), [])
 
+    def test_round_cap_exception_one_extra_registered(self):
+        # Teto 5; rodada 6 só com exceção humana registrada
+        # completa (PR #35, decisão de Rafael em 2026-12-29).
+        review = valid_review()
+        review["round"] = 6
+        self.assertTrue(validate_review(review))
+        review["round_cap_exception"] = {
+            "authorized_by": "Rafael",
+            "date": "2026-12-29",
+            "reason": "REV-007 corrigível; residual TOCTOU é do App",
+            "ref": "PR #35",
+            "max_round": 6,
+            "evidence": {
+                "type": "github_issue_comment",
+                "pr_number": 35,
+                "comment_id": 8203338496,
+            },
+        }
+        self.assertEqual(validate_review(review), [])
+        # REV-008: sem evidence verificável a exceção é
+        # autodeclaração e não concede a rodada extra.
+        for mutate in (
+            lambda e: e.pop("evidence"),
+            lambda e: e.update(evidence=None),
+            lambda e: e.update(evidence={"type": "chat",
+                                         "pr_number": 35,
+                                         "comment_id": 1}),
+            lambda e: e["evidence"].update(pr_number=True),
+            lambda e: e["evidence"].update(comment_id=0),
+            lambda e: e["evidence"].pop("comment_id"),
+        ):
+            broken = copy.deepcopy(review)
+            mutate(broken["round_cap_exception"])
+            self.assertTrue(validate_review(broken), mutate)
+        # Exceção não vira teto novo nem aceita registro parcial.
+        review["round"] = 7
+        self.assertTrue(validate_review(review))
+        review["round"] = 6
+        review["round_cap_exception"]["max_round"] = 7
+        self.assertTrue(validate_review(review))
+        review["round_cap_exception"]["max_round"] = 6
+        del review["round_cap_exception"]["ref"]
+        self.assertTrue(validate_review(review))
+
     def test_item_id_pattern_and_duplicates(self):
         review = valid_review()
         review["items"][0]["id"] = "REV-1"

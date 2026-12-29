@@ -47,14 +47,16 @@ fechado sem ele ou com gate aberto (contrato no `AGENTS.md`). Desde
 a fatia 1 da issue #15, o gate também verifica evidência contra a
 API do GitHub (`orchestrator/evidence.py`): commit de `FIXED_IN_PR`
 existente/ancestral com checks verdes, issue de
-`DEFERRED_TO_ISSUE` existente, `docs_sync` conferido contra o diff
+`DEFERRED_TO_ISSUE` existente, comentário de evidência do owner
+no próprio PR para `round_cap_exception` (rodada acima do teto
+não é autodeclarada), `docs_sync` conferido contra o diff
 e checks exigidos do perfil no SHA exato. Proveniência
 (attestation fora da branch + verificador independente do PR)
 ainda não existe e exige o App porteiro — ver ADR 0002.
 
 O provider gateway (`orchestrator/providers.py`) decide qual canal
 (provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
-a chamada: estado persistido no store (schema v6), seleção por
+a chamada: estado persistido no store (schema v7), seleção por
 capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe
@@ -82,7 +84,7 @@ simulação
 aprovada escala para
 humano com motivo explícito e custo fake marcado à parte no
 `inspect`; `READY_TO_MERGE` exige autor e revisor reais, sempre
-**sem merge** (merge segue exigindo autorização humana). Estado da missão persiste no store (schema v6);
+**sem merge** (merge segue exigindo autorização humana). Estado da missão persiste no store (schema v7);
 checkpoints de autor (antes dos efeitos externos), bruto de
 review (antes de outcome/CI) e de review (atômico com
 gate+rodada) fazem retomar após interrupção sem
@@ -114,8 +116,10 @@ retry-after, 401/403→auth. O agente
 propõe arquivos em JSON; quem impõe permissão é o código das
 ferramentas (allowlist `tools.allowed` do perfil:
 `read_file`/`search_text`/`write_file`/`run_verify`), com deny de
-governança (`AGENTS.md`, `orchestrator.yml`, `.github/workflows/*`,
-`.orchestrator/review.json`) sobre o path canonicalizado e o destino
+governança (`AGENTS.md`, `orchestrator.yml`, `scripts/verify.sh`,
+`pyproject.toml`, `.github/workflows/*`, `.orchestrator/*`,
+`.gitattributes`, `.gitmodules` — #32) sobre o path canonicalizado
+e o destino
 resolvido (symlink de pai não fura), busca sem seguir symlink, path
 só dentro do worktree descartável
 e conteúdo de issue/diff tratado como dado não confiável. Sem shell
@@ -132,7 +136,13 @@ CPU/memória, watchdog do namespace PID inteiro — descendente
 descendente sobrevive ao verify — e quota agregada RÍGIDA de
 armazenamento/inodes: `/work` + `/tmp` subdirs do mesmo tmpfs
 `size=` + `nr_inodes=` via unshare, ENOSPC no kernel sem janela
-de poll, sync-back limitado pela quota);
+de poll, sync-back limitado pela quota, com guard de
+governança e sem escrever através de symlink do destino ou
+de pai —
+verify que toca governança não sincroniza nada de volta);
+worktree nasce `--no-checkout` da `base_sha` fixada da
+missão, populado e commitado por plumbing git sem hooks/filtros
+(#32/#33);
 sem bubblewrap, `run_verify` recusa
 (fail-closed, sem fallback de processo). CLI supervisionada (GitHub fake, sem
 push): `ai-orchestrator-mission run m1 --gemini --repo-path .`
@@ -160,8 +170,25 @@ merge/aprovação no cliente. O gate da missão aplica sempre
 (`evidence.py`: FIXED/DEFERRED existem, checks no SHA exato,
 `docs_sync` contra os arquivos reais do PR) e CI verde é
 allowlist — só `success`; `neutral`/`skipped`/desconhecido
-bloqueiam (#30/#31). Revisor ainda fake trava o gate: a missão
-escala em vez de fingir aprovação.
+bloqueiam (#30/#31). Integridade pré-missão (#33): issue
+completa ou nada (`get_issue` fail-closed antes de adquirir
+canal), `base_sha` remota fixada na criação, reconferida antes
+e depois de cada efeito externo — inclusive após a reconsulta
+de CI do checkpoint, antes do comentário de review — e contra
+o `base_sha` do PR (base movida no meio bloqueia sem
+transição; comentário de autor/review carrega `base_sha`/
+`head_sha` e, se a base mover durante/depois do
+`comment_once`, o comentário obsoleto é apagado do PR e o
+humano é notificado; `READY_TO_MERGE` é vinculado à
+`base_sha` avaliada — `inspect` mostra `ready_to_merge_base_sha`
+e merge exige `revalidate_ready_to_merge()` no consumo, pois a
+base pode mover depois do último recheck pré-transição;
+checkpoint sem `base_sha` explícita bloqueia fail-closed, sem
+atribuição retroativa), lock por missão
+com fencing token monotônico e heartbeat de renovação durante
+chamada longa (dois executores não executam; takeover/escrita
+obsoleta é recusado antes do efeito seguinte). Revisor ainda fake trava o gate: a
+missão escala em vez de fingir aprovação.
 
 ```bash
 ai-orchestrator-mission run m1 --github --repo-path . --issue 16

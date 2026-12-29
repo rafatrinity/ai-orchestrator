@@ -21,6 +21,10 @@ Evidência (issue #15, fatia 1 — existência, não proveniência):
   ``DEFERRED_TO_ISSUE`` exige issue existente. Consulta via API do
   GitHub (``--github-repo``/``GITHUB_REPOSITORY`` + token em
   ``GITHUB_TOKEN``/``GH_TOKEN``); sem repo/token, bloqueia.
+  ``round_cap_exception`` declarada torna a verificação
+  obrigatória mesmo sem a flag (REV-008): exige ``--pr-number``
+  e comentário de evidência do owner neste PR, conferido via
+  API — autodeclaração de autorização não concede rodada extra.
 - ``--required-checks a,b``: CI verde é calculado dos check-runs
   reais no SHA exato do head (configurável pelo perfil, não só
   ``verify`` hardcoded), substituindo o ``--ci-green`` declarado.
@@ -57,7 +61,7 @@ from .evidence import (
     normalize_repo_path,
     parse_nul_paths,
 )
-from .review import evaluate_gate
+from .review import evaluate_gate, review_round_cap
 
 DEFAULT_REVIEW_PATH = ".orchestrator/review.json"
 
@@ -146,11 +150,16 @@ def main(argv: list[str] | None = None) -> int:
     head = args.head_sha.strip()
     reasons: list[str] = []
 
+    # Exceção de teto declarada torna a conferência de evidência
+    # obrigatória (REV-008): sem verificador/PR a rodada extra
+    # não vale, mesmo sem --verify-evidence.
+    has_cap_exception = isinstance(review, dict) \
+        and "round_cap_exception" in review
     # Verificador só é construído quando alguma checagem externa foi
     # pedida; pedido sem repo/token bloqueia (nunca degrada calado
     # para autodeclaração).
     verifier = None
-    if args.verify_evidence or required_checks:
+    if args.verify_evidence or required_checks or has_cap_exception:
         token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", "")
         if not args.github_repo or not token:
             reasons.append(
@@ -226,11 +235,17 @@ def main(argv: list[str] | None = None) -> int:
         # Com evidência ligada, SYNCED autodeclarado sem diff não passa.
         reasons.extend(docs_sync_reasons(review, None))
 
-    if args.verify_evidence and verifier is not None and head:
+    if (args.verify_evidence or has_cap_exception) \
+            and verifier is not None and head:
         reasons.extend(evidence_reasons(
             review, verifier, head_sha=head,
             required_checks=required_checks,
+            pr_number=args.pr_number or None,
         ))
+    elif has_cap_exception and verifier is None:
+        reasons.append(
+            "round_cap_exception sem verificador de evidência "
+            "(repo/token); rodada extra não conferida, fail-closed")
 
     if args.state_db:
         if not args.github_repo or args.pr_number <= 0:
@@ -249,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
                     store.record_review_round(
                         args.github_repo, args.pr_number,
                         review.get("round"), reviewed,
+                        max_round=review_round_cap(review),
                     )
             except (StoreError, TypeError, ValueError) as exc:
                 reasons.append(f"round persistido rejeitou o review: {exc}")

@@ -293,6 +293,26 @@ class GitHubClientTest(unittest.TestCase):
         self.assertEqual(self.api.comments[101],
                          [f"{marker}\nprimeiro"])
 
+    def test_delete_comment_removes_all_marker_duplicates(self):
+        marker = "<!-- ai-orchestrator:mission:m1:review:1 -->"
+        self.api.comments[101] = [f"{marker}\nprimeiro", "outro",
+                                  f"{marker}\nduplicado"]
+        self.assertTrue(self.client.delete_comment(
+            REPO, 101, "mission:m1:review:1"))
+        self.assertEqual(self.api.comments[101], ["outro"])
+        self.assertFalse(self.client.delete_comment(
+            REPO, 101, "mission:m1:review:1"))
+        # Falha persistente no DELETE (retry idempotente esgota)
+        # é erro fechado, comentário fica.
+        self.api.comments[101] = [f"{marker}\nobsoleto"]
+        for _ in range(self.client.max_attempts):
+            self.api.fail_next("DELETE", "/issues/comments/", 500)
+        with self.assertRaises(GitHubError):
+            self.client.delete_comment(REPO, 101,
+                                       "mission:m1:review:1")
+        self.assertEqual(self.api.comments[101],
+                         [f"{marker}\nobsoleto"])
+
     def test_post_ambiguous_exception_reconciles_pr_and_comment(self):
         # POST pousa e o transporte levanta: reconsulta, não duplica
         # nem desiste.

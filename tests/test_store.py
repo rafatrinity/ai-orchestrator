@@ -28,12 +28,12 @@ class StoreTest(unittest.TestCase):
                                   head_sha=head)
 
     def test_migration_idempotent_and_reopen(self):
-        self.assertEqual(self.store.schema_version, 6)
+        self.assertEqual(self.store.schema_version, 7)
         self.store.migrate()
         self.store.migrate()
         self.store.close()
         self.store = Store(self.db)
-        self.assertEqual(self.store.schema_version, 6)
+        self.assertEqual(self.store.schema_version, 7)
 
     def test_future_schema_refused(self):
         conn = sqlite3.connect(self.db)
@@ -75,7 +75,7 @@ class StoreTest(unittest.TestCase):
                 conn.commit()
                 conn.close()
         self.store.migrate()
-        self.assertEqual(self.store.schema_version, 6)
+        self.assertEqual(self.store.schema_version, 7)
 
     def test_create_and_transition_happy_path_events(self):
         self._task_in_review()
@@ -359,3 +359,51 @@ class ResumeGuardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FencedLockTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "state.sqlite3")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_fencing_token_monotonic_across_release_and_takeover(self):
+        from orchestrator.store import FencingError
+        t1 = self.store.acquire_fenced_lock(
+            "mission:m", "a", ttl_seconds=10, now=100.0)
+        self.assertEqual(t1, 1)
+        self.assertIsNone(self.store.acquire_fenced_lock(
+            "mission:m", "b", ttl_seconds=10, now=101.0))
+        # Renovação do dono vigente mantém token.
+        self.assertEqual(self.store.acquire_fenced_lock(
+            "mission:m", "a", ttl_seconds=10, now=102.0), 1)
+        self.assertTrue(self.store.release_fenced_lock(
+            "mission:m", "a", 1))
+        t2 = self.store.acquire_fenced_lock(
+            "mission:m", "b", ttl_seconds=10, now=103.0)
+        self.assertEqual(t2, 2)  # tombstone: sem reset
+        with self.assertRaises(FencingError):
+            self.store.assert_fence(("mission:m", "a", 1), now=104.0)
+        self.store.assert_fence(("mission:m", "b", 2), now=104.0)
+
+    def test_migration_v6_to_v7_adds_fencing_token(self):
+        import sqlite3
+        path = Path(self.tmp.name) / "v6.sqlite3"
+        store = Store(path)
+        store.acquire_lock("branch:main", "run-a", ttl_seconds=60,
+                           now=100.0)
+        store.close()
+        conn = sqlite3.connect(path)
+        conn.execute("ALTER TABLE locks DROP COLUMN fencing_token")
+        conn.execute("UPDATE schema_meta SET value='6'"
+                     " WHERE key='schema_version'")
+        conn.commit(); conn.close()
+        migrated = Store(path)
+        self.assertEqual(migrated.schema_version, 7)
+        token = migrated.acquire_fenced_lock(
+            "branch:main", "run-b", ttl_seconds=60, now=1000.0)
+        self.assertEqual(token, 1)
+        migrated.close()

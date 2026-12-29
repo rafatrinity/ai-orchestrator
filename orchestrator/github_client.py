@@ -21,7 +21,9 @@ Idempotência externa (contrato da espinha, issue #16):
   por lock (thread + arquivo, mesmo host) e duplicatas de corrida
   externa reconciliadas mantendo o comentário mais antigo (extras
   apagados); erro transitório/ambíguo no POST reconsulta o marker
-  antes de repetir.
+  antes de repetir. ``delete_comment`` apaga todo comentário do
+  marker sob o mesmo lock (comentário obsoleto de base movida não
+  fica no PR), reconsultando até o marker sumir ou fail-closed.
 - ``checks``: check-runs paginados no SHA exato, conclusão mais
   recente por nome (rerun manda); rodando vira o status
   (``queued``/``in_progress``), nunca verde presumido. Legacy commit
@@ -56,6 +58,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
+
+from .evidence import EvidenceError, normalize_issue_comment
 
 API_HOST = "api.github.com"
 API_BASE = f"https://{API_HOST}"
@@ -358,6 +362,17 @@ class GitHubRealClient:
             raise GitHubError(f"branch {branch}: SHA remoto inválido")
         return sha
 
+    def branch_sha(self, repo: str, branch: str) -> str:
+        """SHA remoto atual da branch (#33: base fixada da missão)."""
+        self._check_repo(repo)
+        if not isinstance(branch, str) or not branch.strip() \
+                or branch.startswith("-") or ".." in branch:
+            raise GitHubError(f"branch inválida: {branch!r}")
+        sha = self._remote_branch_sha(repo, branch)
+        if sha is None:
+            raise GitHubError(f"branch {branch} inexistente no remoto")
+        return sha
+
     def _git(self, *args: str) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(
@@ -464,7 +479,11 @@ class GitHubRealClient:
         return {"number": number, "branch": branch, "base": base,
                 "state": pr.get("state", "open"),
                 "html_url": pr.get("html_url"),
-                "head_sha": (pr.get("head") or {}).get("sha")}
+                "head_sha": (pr.get("head") or {}).get("sha"),
+                # REV-003: SHA da base capturado pelo GitHub no PR;
+                # missão confere contra a base fixada (TOCTOU entre
+                # conferir a branch e abrir o PR não fecha gate).
+                "base_sha": (pr.get("base") or {}).get("sha")}
 
     def ensure_pr(self, repo: str, branch: str, base: str,
                   title: str, body: str) -> dict[str, Any]:
@@ -651,6 +670,38 @@ class GitHubRealClient:
                 f"comentar {repo}#{number}: GitHub HTTP {last_status} "
                 f"({self._message(last_payload)})")
 
+    def delete_comment(self, repo: str, number: int,
+                       marker: str) -> bool:
+        """Apaga todo comentário do marker (obsoleto); True se havia.
+
+        Mesmo lock do comment_once: apagar não corre com postar o
+        mesmo marker neste host. Reconsulta após apagar — duplicata
+        de corrida externa que pousa no meio também sai; se o
+        marker insiste além das tentativas, fail-closed.
+        """
+        self._check_repo(repo)
+        self._marker_text(marker)  # valida o marker
+        deleted = False
+        with self._comment_lock(repo, number, marker):
+            for _ in range(self.max_attempts):
+                ids = self._find_marker_ids(repo, number, marker)
+                if not ids:
+                    return deleted
+                for cid in ids:
+                    status, payload = self._request(
+                        "DELETE",
+                        f"/repos/{repo}/issues/comments/{cid}")
+                    if status not in (204, 404):
+                        raise GitHubError(
+                            f"apagar comentário {cid}: GitHub HTTP "
+                            f"{status} ({self._message(payload)})")
+                    deleted = True
+            if self._find_marker_ids(repo, number, marker):
+                raise GitHubError(
+                    f"comentário {marker} persiste após apagar; "
+                    "fail-closed")
+            return deleted
+
     # -- checks ------------------------------------------------------------
 
     def checks(self, repo: str, head_sha: str) -> dict[str, str]:
@@ -741,6 +792,26 @@ class GitHubRealClient:
             return False
         self._expect(status, payload, 200, f"issue {repo}#{number}")
         return isinstance(payload, dict) and "pull_request" not in payload
+
+    def round_cap_exception_comment(
+            self, repo: str,
+            comment_id: int) -> dict[str, Any] | None:
+        """Comentário de evidência da exceção de teto (REV-008),
+        normalizado como em ``evidence.py``; None se inexistente."""
+        self._check_repo(repo)
+        if not isinstance(comment_id, int) \
+                or isinstance(comment_id, bool) or comment_id <= 0:
+            return None
+        status, payload = self._get(
+            f"/repos/{repo}/issues/comments/{comment_id}")
+        if status == 404:
+            return None
+        self._expect(status, payload, 200,
+                     f"comentário {comment_id}")
+        try:
+            return normalize_issue_comment(payload, repo)
+        except EvidenceError as exc:
+            raise GitHubError(str(exc)) from None
 
     def changed_paths(self, repo: str, pr_number: int) -> list[str]:
         self._check_repo(repo)
