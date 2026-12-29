@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 5,
+  "round": 6,
   "docs_sync": "SYNCED",
-  "head_sha": "df2a90bc32a544dc1e0c937a9aed271af38d23f2",
+  "head_sha": "6691f07f5bd586289df907d5ce4e8bf9d5f5babf",
   "items": [
     {
       "id": "REV-001",
@@ -63,8 +63,26 @@
       "location": "orchestrator/mission.py _apply_review_checkpoint/inspect",
       "description": "TOCTOU residual: base pode mover depois do último recheck pré-transição; READY_TO_MERGE sem vínculo de base lia como autorização de merge em branco",
       "suggested_fix": "READY_TO_MERGE vinculado à base_sha avaliada (gate_base_sha/ready_base_sha no checkpoint e inspect, merge_authorization.authorized=false), recheck imediatamente antes da transição, consumo/merge exige revalidate_ready_to_merge() conferindo estado+gate no head+base atual==vinculada; teste base move após recheck/transição não autoriza merge; invariante documentada",
+      "disposition": "DEFERRED_TO_ISSUE",
+      "issue_number": 5,
+      "rationale": "vínculo gate/base + revalidate_ready_to_merge() entregues no PR (df2a90b); janela residual entre revalidação e merge só fecha com consumo atômico da plataforma — App #5 com ruleset strict + merge com SHA esperado do head + revalidação no ato, registrado em comentário na #5. Hoje não há superfície de merge, nada mergeia com base velha."
+    },
+    {
+      "id": "REV-007",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py _apply_review_checkpoint",
+      "description": "checkpoint legado com base_sha=None/ausente era aceito e recebia a base da missão retroativamente, sem proveniência verificável do gate",
+      "suggested_fix": "base_sha do checkpoint obrigatória, explícita, 40 hex e igual à da missão; ausente/None/inválida/divergente bloqueia fail-closed antes de efeito/transição, sem atribuição retroativa; ready_base_sha vem só do checkpoint; testes None/ausente/inválida sem comentário/transição",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "df2a90bc32a544dc1e0c937a9aed271af38d23f2"
+      "commit_sha": "6691f07f5bd586289df907d5ce4e8bf9d5f5babf"
     }
-  ]
+  ],
+  "round_cap_exception": {
+    "authorized_by": "Rafael",
+    "date": "2026-12-29",
+    "reason": "teto de 5 atingido; corrigir REV-007 (real) e registrar residual TOCTOU base->merge na issue #5 (App strict+SHA esperado), sem renumerar",
+    "ref": "PR #35; decisão de Rafael em 2026-12-29 (rodada extra autorizada)",
+    "max_round": 6
+  }
 }
