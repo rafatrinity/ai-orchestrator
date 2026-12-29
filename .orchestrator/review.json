@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 3,
+  "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d",
+  "head_sha": "a8456c9254d19efb96c018d3511794b1a9c63236",
   "items": [
     {
       "id": "REV-001",
@@ -112,7 +112,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "CI vermelho limpa pending_author antes IN_PROGRESS; transição CI consome checkpoint",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -122,7 +122,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "checkpoint bruto review antes record_outcome/CI; interrupção retoma sem rechamar",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -132,7 +132,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "CI não verde aguarda no checkpoint bruto/checkpoint sem queimar rodada",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -142,7 +142,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "WAITING_REVIEWER exclui canais falhos da rodada no peek",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -152,9 +152,19 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "revisor família do autor reconcilia reserva a zero antes liberar",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-016",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "lease inexistente (cleanup) ou expirada reconcilia orçamento idempotente + release; resume sem rechamar",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "a8456c9254d19efb96c018d3511794b1a9c63236"
     }
   ]
 }
