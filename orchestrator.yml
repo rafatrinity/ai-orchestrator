@@ -1,0 +1,40 @@
+# Perfil declarativo deste repositório para o orquestrador.
+# Schema formal entra na fatia do validador de perfil; por enquanto
+# este arquivo é a fonte declarativa e deve continuar YAML válido.
+schema_version: 1
+repository: rafatrinity/ai-orchestrator
+default_branch: main
+
+stack:
+  language: python
+  runtime: "3.12"
+  dependencies: [pyyaml]
+
+verify:
+  command: ./scripts/verify.sh
+  required_checks: [verify]
+
+process:
+  cross_family_review: required
+  max_review_rounds: 3
+  review_items: REV-XXX
+  docs_sync_gate: true
+
+autonomy:
+  # Objetivo: merge autônomo via GitHub App porteiro (ADR 0001).
+  # Até o App estar instalado e ativado, merge exige autorização
+  # humana por PR/onda.
+  target: autonomous_merge_via_gatekeeper_app
+  current: human_merge_authorization
+  gatekeeper_app_installed: false
+  escalate_categories: []
+
+cron:
+  mode: resume_existing_missions_only
+  invents_work: false
+  general_review_on_milestone_resolved: true
+  round_table_triggers: [ten_merged_prs, milestone_closed]
+
+state:
+  # Estado operacional nunca é versionado neste repositório.
+  location: local_sqlite_outside_repo

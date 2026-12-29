@@ -1,0 +1,63 @@
+# AGENTS.md — regras de processo
+
+Este repositório é o núcleo do orquestrador e segue o próprio
+processo que ele impõe aos outros. GitHub é a fonte de verdade.
+
+## Invariants
+
+1. **Revisão cruzada de família distinta.** Quem implementa não aprova
+   o próprio trabalho: `author_family != reviewer_family`. Sem revisor
+   de outra família disponível, a tarefa estaciona em
+   `WAITING_REVIEWER` — autoaprovação nunca é saída.
+2. **Review estruturado com `REV-XXX`.** Todo achado de revisão vira
+   item `REV-XXX` com severidade, categoria, local e disposition
+   obrigatória. Nenhum PR fica pronto para merge com item `PENDING`.
+   Fechamentos válidos: `FIXED_IN_PR` (com SHA do commit e CI verde
+   depois dele), `DEFERRED_TO_ISSUE` (com número da issue vinculada e
+   justificativa de fora de escopo) ou `REJECTED_WITH_RATIONALE`
+   (com concordância do revisor ou arbitragem registrada).
+3. **Gate de merge determinístico.** Merge exige: revisão cruzada
+   aprovada, nenhum `REV-XXX` pendente, CI verde no SHA exato do head,
+   documentação sincronizada com o código e descrição do PR atual.
+4. **Fronteira de ressalva.** Micro-melhoria segura ou teste extra
+   (até ~50 linhas, sem mudar contrato público) entra no mesmo PR, em
+   commit separado, retestada. Melhoria estrutural ou fora de escopo
+   vira issue vinculada criada **antes** do merge, com milestone e
+   prioridade. Nada fica só numa lista de "aprovado com ressalvas".
+5. **Consenso por arbitragem.** Nunca média de opiniões: propostas
+   independentes, crítica cruzada, arbitragem contra critérios
+   explícitos; alternativas rejeitadas registradas no ADR. Duas
+   rodadas sem convergência escalam para o humano com duas opções
+   fechadas e uma recomendação. Teto de 3 rodadas de revisão por PR.
+6. **Revisão às cegas primeiro.** O revisor recebe primeiro issue +
+   ADR/contratos + diff + logs reais de CI; a justificativa do autor
+   só depois do veredito inicial.
+7. **Auto-verificação não substitui revisão.** O agente de API roda
+   1–2 rodadas de auto-verificação com ferramentas reais antes de
+   entregar; isso é controle de qualidade do autor, não revisão.
+
+## Autonomia e merge (estado atual)
+
+O objetivo do sistema é autonomia máxima: missão entra, resultado
+final sai, sem aprovação manual de merge, com um GitHub App porteiro
+aprovando/mergeando só quando o gate fecha (ADR 0001, ponto 3).
+
+**Até o App porteiro estar instalado e ativado neste repositório, a
+regra vigente é a atual: merge só com autorização de Rafael por PR ou
+onda nomeada.** Desenhar autonomia futura não autoriza merge hoje.
+
+## Fluxo de trabalho
+
+- Trabalho em branch + PR contra `main`; sem push direto na `main`
+  (exceção única: o commit de bootstrap do repositório vazio).
+- Issue antes de código, no padrão completo: contexto, escopo,
+  critérios de aceite, fora de escopo, labels, milestone, assignee.
+- PR com resumo, contagem exata de testes, commit e o que não foi
+  testado; referenciar a issue (`Refs #N` ou `Closes #N`).
+- `./scripts/verify.sh` verde localmente antes de abrir o PR; CI
+  verde no SHA exato antes de pedir merge.
+- Sem segredos, tokens ou estado operacional (SQLite, cooldowns,
+  métricas) neste repositório. Credenciais entram só por fluxo
+  seguro, nunca em chat, commit ou log.
+- Mudanças nos invariants de segurança do próprio orquestrador nunca
+  são autônomas: proposta via PR revisável, decisão humana.
