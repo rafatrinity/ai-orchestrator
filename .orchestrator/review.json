@@ -1,30 +1,9 @@
 {
-  "verdict": "APPROVED",
+  "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 2,
+  "round": 1,
   "docs_sync": "SYNCED",
-  "head_sha": "0cf1f53c3b2066c9ebc15b91a9ce265352d763d2",
-  "items": [
-    {
-      "id": "REV-001",
-      "severity": "BLOCKER",
-      "category": "circuit-breaker",
-      "location": "orchestrator/providers.py record_probe_result",
-      "description": "Probe em voo ignorava estado atual: sucesso sobrescrevia DISABLED/DEGRADED_AUTH/COOLDOWN novo para HEALTHY e falha genérica encurtava cooldown novo",
-      "suggested_fix": "Na transação, exigir status probeável e cooldown_until não-None vencido antes de aplicar; senão deletar a lease do probe e descartar com GatewayError",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "0cf1f53c3b2066c9ebc15b91a9ce265352d763d2"
-    },
-    {
-      "id": "REV-002",
-      "severity": "BLOCKER",
-      "category": "circuit-breaker",
-      "location": "orchestrator/providers.py record_outcome/_release_lease_locked",
-      "description": "record_outcome aceitava lease expirada e lease de probe, aplicando outcome fora do ciclo de probe",
-      "suggested_fix": "Recusar probe != 0 e expires_at <= now em _release_lease_locked, antes de _apply_outcome",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "0cf1f53c3b2066c9ebc15b91a9ce265352d763d2"
-    }
-  ]
+  "head_sha": "ae388cf808d19b3205fa410126105ad403c159b7",
+  "items": []
 }
