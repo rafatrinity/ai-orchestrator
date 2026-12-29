@@ -171,6 +171,19 @@ Transport = Callable[[str, str, dict[str, Any] | None],
 Pusher = Callable[[str, str, str, str | None], None]
 
 
+def _run_is_newer(stamp: str, rid: int, cur_stamp: str,
+                  cur_rid: int) -> bool:
+    """Rerun queued (sem timestamps, id maior) é o mais novo.
+
+    Ambos com timestamp: timestamp manda, id desempata. Um lado
+    sem timestamp (queued/requested): id maior é a execução nova,
+    sucesso antigo não a esconde nem ela apaga sucesso mais novo.
+    """
+    if stamp and cur_stamp:
+        return (stamp, rid) > (cur_stamp, cur_rid)
+    return rid > cur_rid
+
+
 class GitHubError(RuntimeError):
     """GitHub fora do contrato; mensagem sem credencial/header."""
 
@@ -664,11 +677,17 @@ class GitHubRealClient:
                     or "pending"
                 stamp = run.get("completed_at") or run.get("started_at") \
                     or ""
-                key = (stamp if isinstance(stamp, str) else "",
-                       run.get("id") or 0)
-                if run["name"] not in latest or \
-                        key > latest[run["name"]][0]:
-                    latest[run["name"]] = (key, str(value))
+                stamp = stamp if isinstance(stamp, str) else ""
+                rid = run.get("id") if isinstance(run.get("id"), int) \
+                    and not isinstance(run.get("id"), bool) else 0
+                # REV-003: rerun novo queued não tem started/completed
+                # (stamp vazio) mas tem id maior — sucesso antigo não
+                # pode escondê-lo. Sem stamp + id maior = mais novo;
+                # com stamp, timestamp manda (id desempata).
+                cur = latest.get(run["name"])
+                if cur is None or _run_is_newer(
+                        stamp, rid, cur[0][0], cur[0][1]):
+                    latest[run["name"]] = ((stamp, rid), str(value))
             seen += len(runs)
             total = payload.get("total_count")
             if len(runs) < 100 or (isinstance(total, int)

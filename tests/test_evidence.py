@@ -217,6 +217,20 @@ class GitHubVerifierTest(unittest.TestCase):
         self.assertEqual(conclusions["verify"], "success")
         self.assertEqual(conclusions["lint"], "success")
 
+    def test_queued_rerun_hides_old_success(self):
+        # REV-003 idem no verificador de evidência.
+        success = {"id": 1, "name": "verify",
+                   "conclusion": "success",
+                   "completed_at": "2026-12-29T10:00:00Z"}
+        queued = {"id": 2, "name": "verify", "conclusion": None,
+                  "status": "queued", "started_at": None,
+                  "completed_at": None}
+        for runs in ([success, queued], [queued, success]):
+            v = self._verifier(
+                {"/check-runs": (200, {"check_runs": runs})})
+            self.assertEqual(v.check_conclusions(HEAD),
+                             {"verify": None})
+
     def test_resolve_commit_rejects_non_hex_without_calling_api(self):
         calls = []
 

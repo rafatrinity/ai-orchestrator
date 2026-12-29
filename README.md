@@ -74,7 +74,9 @@ da chamada; `head_sha` é sempre SHA completo de 40 hex.
 (criar/retomar/inspecionar), cliente GitHub injetável e loop
 issue → autor (gateway) → branch/PR idempotentes → CI no head →
 revisor de família distinta → review estruturado → gate. Canal
-fake nunca fecha o gate (#30): simulação aprovada escala para
+fake nunca fecha o gate (#30, identidade de execução do
+adaptador — fake sob canal real continua fake): simulação
+aprovada escala para
 humano com motivo explícito e custo fake marcado à parte no
 `inspect`; `READY_TO_MERGE` exige autor e revisor reais, sempre
 **sem merge** (merge segue exigindo autorização humana). Estado da missão persiste no store (schema v6);
@@ -150,8 +152,8 @@ ecoados passam por redação genérica de credencial (Authorization
 de qualquer esquema, header-like, userinfo de URL, query sensível).
 Checks são check-runs reais paginados no SHA exato (conclusão
 mais recente; rodando é status, nunca verde presumido). Sem
-merge/aprovação no cliente. Com GitHub real o gate da missão
-aplica a mesma verificação de evidência do CLI do review-gate
+merge/aprovação no cliente. O gate da missão aplica sempre
+(sem opt-in) a mesma verificação de evidência do review-gate
 (`evidence.py`: FIXED/DEFERRED existem, checks no SHA exato,
 `docs_sync` contra os arquivos reais do PR) e CI verde é
 allowlist — só `success`; `neutral`/`skipped`/desconhecido

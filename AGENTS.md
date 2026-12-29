@@ -253,15 +253,17 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     App (#5) + proveniência (#15).
 
 18. **Trava fake + evidência na missão + CI allowlist (issues
-    #30/#31, review geral 2).** Canal fake (provider/modelo/
-    channel_id registrados no gateway) nunca fecha gate: autor ou
+    #30/#31, review geral 2).** Execução simulada nunca fecha
+    gate — identidade é de quem executou (`execution_identity` do
+    adaptador; fake sob canal real continua fake, desconhecido é
+    simulado) somada ao canal fake registrado: autor ou
     revisor fake com `APPROVED` escala para humano com motivo
     explícito — `READY_TO_MERGE` exige autor e revisor reais de
     famílias distintas. Custo de canal fake é marcado à parte no
     `inspect` (`fake_requests`/`fake_tokens`/`fake_rounds`,
     `simulated=true`), nunca somado como custo real (orçamento
-    interno segue contando, conservador). Missão com GitHub real
-    (`--github`) aplica no gate a mesma verificação de evidência
+    interno segue contando, conservador). O gate da missão aplica
+    sempre (sem opt-in) a mesma verificação de evidência
     do CLI do review-gate (`evidence.py` via cliente real por
     surrogate: `FIXED_IN_PR`/`DEFERRED_TO_ISSUE` existem, checks
     verdes no SHA exato, `docs_sync` contra os arquivos reais do
@@ -269,7 +271,9 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     allowlist em todos os caminhos: só conclusão `success` conta;
     `neutral`/`skipped`/`action_required`/`stale`/
     `startup_failure`/desconhecida/ausente bloqueiam, pendente é
-    só status de execução conhecido.
+    só status de execução conhecido; rerun novo `queued` (sem
+    timestamps, id maior) é o check mais recente e esconde
+    sucesso antigo nos dois clientes de check-runs.
 
 ## Autonomia e merge (estado atual)
 

@@ -788,6 +788,8 @@ def _retry_after(headers: dict[str, str], payload: dict) -> float | None:
 class GeminiAdapter:
     """Autor/revisor Gemini API com auto-verificação registrada."""
 
+    execution_identity = "real"
+
     repo_path: Path
     profile: Profile
     model: str = DEFAULT_MODEL

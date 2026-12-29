@@ -461,6 +461,20 @@ class GitHubClientTest(unittest.TestCase):
         with self.assertRaises(GitHubError):
             self.client.checks(REPO, "curto")
 
+    def test_checks_queued_rerun_hides_old_success(self):
+        # REV-003: rerun novo queued (sem timestamps, id maior)
+        # não pode perder p/ sucesso antigo, em nenhuma ordem.
+        success = {"name": "verify", "conclusion": "success",
+                   "status": "completed",
+                   "completed_at": "2026-12-29T10:00:00Z", "id": 1}
+        queued = {"name": "verify", "conclusion": None,
+                  "status": "queued", "started_at": None,
+                  "completed_at": None, "id": 2}
+        for runs in ([success, queued], [queued, success]):
+            self.api.check_runs = runs
+            self.assertEqual(self.client.checks(REPO, HEAD),
+                             {"verify": "queued"})
+
     def test_get_retry_429_retry_after_then_success(self):
         calls = {"n": 0}
 

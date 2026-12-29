@@ -471,14 +471,20 @@ class MissionTest(unittest.TestCase):
         self.assertEqual(result["cost"]["fake_tokens"], 1000)
 
 
+class _RealIdentityAdapter(FakeAgentAdapter):
+    """Stub com identidade de execução real (ex.: GeminiAdapter)."""
+
+    execution_identity = "real"
+
+
 class PreMissionGateTest(unittest.TestCase):
     """#30/#31: fake nunca fecha, evidência no gate, CI allowlist."""
 
     setUp = MissionTest.setUp
     tearDown = MissionTest.tearDown
 
-    def _real_runner(self, *, require_evidence=False, verifier=None,
-                     changed=None):
+    def _real_runner(self, *, verifier=None, changed=None,
+                     fake_under_real=False):
         self.gateway.register_channel(
             "gemini-api", provider="gemini", model="gemini-4-hydrogen",
             channel="api", family="google",
@@ -490,13 +496,16 @@ class PreMissionGateTest(unittest.TestCase):
             now=1000.0)
         self.gateway.set_disabled("fake-google", True, now=1000.0)
         self.gateway.set_disabled("fake-anthropic", True, now=1000.0)
-        self.adapters["gemini-api"] = FakeAgentAdapter()
-        self.adapters["groq-gpt-oss"] = FakeAgentAdapter()
+        # Adaptador com identidade de execução real (como
+        # GeminiAdapter); fake_under_real reproduz REV-001.
+        adapter_cls = FakeAgentAdapter if fake_under_real else \
+            _RealIdentityAdapter
+        self.adapters["gemini-api"] = adapter_cls()
+        self.adapters["groq-gpt-oss"] = adapter_cls()
         self.github.changed = changed if changed is not None else []
         return MissionRunner(
             self.store, self.gateway, self.github, self.adapters,
             self.profile, clock=lambda: 1000.0,
-            require_evidence=require_evidence,
             evidence_verifier=verifier)
 
     def test_real_channels_can_reach_ready_to_merge(self):
@@ -507,6 +516,16 @@ class PreMissionGateTest(unittest.TestCase):
         self.assertFalse(result["cost"]["simulated"])
         self.assertEqual(result["cost"]["requests"], 2)
         self.assertEqual(result["cost"]["fake_requests"], 0)
+
+    def test_fake_under_real_identity_never_ready(self):
+        # REV-001: FakeAgentAdapter sob canal gemini/groq real.
+        runner = self._real_runner(fake_under_real=True)
+        runner.create("fake-real", REPO, 16)
+        result = runner.run("fake-real")
+        self.assertEqual(result["state"], "ESCALATED", result)
+        self.assertTrue(result["cost"]["simulated"])
+        self.assertEqual(result["cost"]["requests"], 0)
+        self.assertEqual(result["cost"]["fake_requests"], 2)
 
     def test_ci_allowlist_only_success_is_green(self):
         for conclusion in ("neutral", "skipped", "action_required",
@@ -549,7 +568,7 @@ class PreMissionGateTest(unittest.TestCase):
             }],
         }
         runner = self._real_runner(
-            require_evidence=True, changed=["orchestrator/mission.py"])
+            changed=["orchestrator/mission.py"])
         self.adapters["gemini-api"].author_script = [AuthorResult(
             head_sha=head, summary="real")]
         self.adapters["groq-gpt-oss"].review_script = [
@@ -565,7 +584,6 @@ class PreMissionGateTest(unittest.TestCase):
         head = "b" * 40
         self.github.check_map = {head: {"verify": "success"}}
         runner = self._real_runner(
-            require_evidence=True,
             changed=["orchestrator/mission.py", "README.md"])
         self.adapters["gemini-api"].author_script = [AuthorResult(
             head_sha=head, summary="real")]

@@ -44,16 +44,26 @@ _CI_PENDING = frozenset({"pending", "queued", "in_progress",
 
 
 def _is_fake_channel(channel: Any) -> bool:
-    """Canal fake pela identidade registrada no gateway (#30).
-
-    Provider/modelo/channel_id são registrados pelo motor, não
-    declarados pelo adaptador: renomear o adaptador não fura.
-    """
+    """Canal fake pela identidade registrada no gateway (#30)."""
     provider = str(getattr(channel, "provider", "") or "").casefold()
     model = str(getattr(channel, "model", "") or "").casefold()
     channel_id = str(getattr(channel, "channel_id", "") or "").casefold()
     return (provider == "fake" or channel_id.startswith("fake-")
             or model.endswith("-fake"))
+
+
+def _is_simulated_execution(channel: Any, adapter: Any) -> bool:
+    """Identidade de execução: quem executou, não o nome do canal.
+
+    REV-001 rodada 1: FakeAgentAdapter registrado sob identidade
+    real (gemini-api/groq) fechava o gate. Simulado se o canal é
+    fake OU o adaptador que executou não declara identidade real
+    (FakeAgentAdapter="simulated"; desconhecido/sem declaração =
+    simulado, fail-closed). Só adaptador real do núcleo declara
+    "real" (GeminiAdapter).
+    """
+    return _is_fake_channel(channel) or \
+        getattr(adapter, "execution_identity", None) != "real"
 
 
 class _ClientEvidenceVerifier:
@@ -132,6 +142,10 @@ class GitHubClient(Protocol):
 
 
 class AgentAdapter(Protocol):
+    # "real" só em adaptador que chama provedor de verdade;
+    # ausência/simulated nunca fecha gate (#30).
+    execution_identity: str
+
     def author(self, ctx: dict[str, Any]) -> AuthorResult: ...
     def review(self, ctx: dict[str, Any]) -> ReviewResult: ...
 
@@ -222,6 +236,8 @@ class FakeGitHubClient:
 class FakeAgentAdapter:
     """Autor/revisor determinísticos; roteiro opcional por papel."""
 
+    execution_identity = "simulated"
+
     def __init__(self, *, author_script: list[AuthorResult] | None = None,
                  review_script: list[ReviewResult] | None = None,
                  verdict: str = "APPROVED") -> None:
@@ -270,10 +286,9 @@ class MissionRunner:
     adapters: dict[str, AgentAdapter]
     profile: Profile
     clock: Callable[[], float] = time.time
-    # #30: missão real exige evidência verificada (evidence.py) no
-    # gate; sem verificador/diff, bloqueia fail-closed. Fake puro
-    # não exige (mas também nunca fecha gate — canal fake trava).
-    require_evidence: bool = False
+    # #30 REV-002: evidência verificada (evidence.py) é obrigatória
+    # no gate, sem opt-in — cliente real ou fake, sem verificador/
+    # diff bloqueia fail-closed. evidence_verifier só injeta fonte.
     evidence_verifier: Any = None
     # Gancho de teste/interrupção: chamado após efeito externo,
     # antes da transição que o registra.
@@ -553,7 +568,7 @@ class MissionRunner:
             actual_rounds=0,
             actual_requests=result.actual_requests,
             actual_tokens=result.actual_tokens)
-        if _is_fake_channel(channel):
+        if _is_simulated_execution(channel, adapter):
             data["author_fake"] = True
             self._add_fake_cost(
                 data, requests=result.actual_requests,
@@ -759,7 +774,7 @@ class MissionRunner:
                "actual_requests": result.actual_requests,
                "actual_tokens": result.actual_tokens,
                "review": result.review, "outcome_recorded": False,
-               "reviewer_fake": _is_fake_channel(channel)}
+               "reviewer_fake": _is_simulated_execution(channel, adapter)}
         data["pending_review_raw"] = raw
         self._save(task_id, data)
         if self.after_external:
@@ -868,24 +883,24 @@ class MissionRunner:
             reasons.append(
                 "revisor fake (simulado): gate não fecha; "
                 "READY_TO_MERGE exige revisor real de outra família")
-        # #30 evidência igual ao CLI do review-gate na missão real.
-        if self.require_evidence:
-            verifier = self.evidence_verifier or _ClientEvidenceVerifier(
-                self.github, self.profile.repository)
-            reasons.extend(evidence_reasons(
-                review, verifier, head_sha=data["head_sha"],
-                required_checks=list(self.profile.required_checks)))
-            changed = None
-            changed_fn = getattr(self.github, "changed_paths", None)
-            if changed_fn is not None:
-                try:
-                    changed = changed_fn(
-                        self.profile.repository, data["pr_number"])
-                except Exception as exc:
-                    reasons.append(
-                        "diff do PR indisponível p/ conferir "
-                        f"docs_sync: {type(exc).__name__}; fail-closed")
-            reasons.extend(docs_sync_reasons(review, changed))
+        # #30 evidência igual ao CLI do review-gate, sempre
+        # (REV-002: opcional era bypass com cliente real direto).
+        verifier = self.evidence_verifier or _ClientEvidenceVerifier(
+            self.github, self.profile.repository)
+        reasons.extend(evidence_reasons(
+            review, verifier, head_sha=data["head_sha"],
+            required_checks=list(self.profile.required_checks)))
+        changed = None
+        changed_fn = getattr(self.github, "changed_paths", None)
+        if changed_fn is not None:
+            try:
+                changed = changed_fn(
+                    self.profile.repository, data["pr_number"])
+            except Exception as exc:
+                reasons.append(
+                    "diff do PR indisponível p/ conferir "
+                    f"docs_sync: {type(exc).__name__}; fail-closed")
+        reasons.extend(docs_sync_reasons(review, changed))
         gate = GateResult(allowed=gate.allowed and not reasons,
                           reasons=reasons)
         pending = {"round": data["round"], "head_sha": data["head_sha"],
@@ -993,10 +1008,8 @@ def _cli_runner(db: Path, profile_path: str, issue_number: int,
         github = fake
     adapters = {"fake-google": FakeAgentAdapter(),
                 "fake-anthropic": FakeAgentAdapter()}
-    # #30: GitHub real => gate exige evidência verificada igual
-    # ao CLI do review-gate (cliente real sabe consultar).
-    return MissionRunner(store, gateway, github, adapters, profile,
-                         require_evidence=real_github), fake_path
+    return MissionRunner(store, gateway, github, adapters,
+                         profile), fake_path
 
 
 def main(argv: list[str] | None = None) -> int:
