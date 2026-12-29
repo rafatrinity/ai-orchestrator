@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a",
+  "head_sha": "1401905bea9b923654b380eac9423b9dd7bf46b6",
   "items": [
     {
       "id": "REV-001",
@@ -65,6 +65,26 @@
       "suggested_fix": "search_text sem seguir symlink",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+    },
+    {
+      "id": "REV-007",
+      "severity": "BLOCKER",
+      "category": "harness",
+      "location": "orchestrator/providers.py authorize_call; store schema v6",
+      "description": "B1 dupla reserva da primeira chamada",
+      "suggested_fix": "reserva inicial autoriza a 1a chamada; delta atomico de pior caso",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "1401905bea9b923654b380eac9423b9dd7bf46b6"
+    },
+    {
+      "id": "REV-008",
+      "severity": "BLOCKER",
+      "category": "harness",
+      "location": "orchestrator/harness.py Sandbox.run_verify",
+      "description": "B2 sandbox sem limites de recursos",
+      "suggested_fix": "rlimits CPU/memoria/arquivo, watchdog processos/RSS/CPU, saida streaming com teto, kill do grupo",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "1401905bea9b923654b380eac9423b9dd7bf46b6"
     }
   ]
 }
