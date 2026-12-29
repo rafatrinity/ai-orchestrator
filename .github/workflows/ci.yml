@@ -71,7 +71,7 @@ jobs:
           fi
           git diff --name-only -z "$BASE_SHA...$HEAD_SHA" > /tmp/changed-paths.nul
           # Checks exigidos vêm do perfil, não hardcoded no workflow.
-          required="$(python3 -c "import yaml; print(','.join(yaml.safe_load(open('orchestrator.yml'))['verify']['required_checks']))")"
+          required="$(python3 -m orchestrator.profile orchestrator.yml --print-required-checks)"
           python -m orchestrator.review_gate \
             --review .orchestrator/review.json \
             --head-sha "$HEAD_SHA" \

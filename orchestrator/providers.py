@@ -237,6 +237,19 @@ class ProviderGateway:
             default_lease_ttl_seconds, field="default_lease_ttl_seconds"
         )
 
+    @classmethod
+    def from_profile(cls, store: Store, profile, **kwargs) -> "ProviderGateway":
+        """Defaults do gateway vêm do perfil validado (issue #17)."""
+        return cls(
+            store,
+            default_quota_cooldown_seconds=(
+                profile.default_quota_cooldown_seconds),
+            latency_failure_threshold=profile.latency_failure_threshold,
+            latency_cooldown_seconds=profile.latency_cooldown_seconds,
+            default_lease_ttl_seconds=profile.default_lease_ttl_seconds,
+            **kwargs,
+        )
+
     # -- infra --------------------------------------------------------
 
     def _now(self, now: float | None) -> float:

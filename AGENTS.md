@@ -92,6 +92,25 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     capacidade provada em modo prova não liga autonomia; ativação
     é decisão de Rafael, por repo, após gate de confiança e piloto.
 
+12. **Estados de falha e perfil consumido (issues #11/#17).**
+    `ESCALATED` (de `CONSENSUS`/`IN_REVIEW`/`WAITING_REVIEWER`/
+    `ACTION_REQUIRED`), `WAITING_AUTH` (reflexo na tarefa do
+    `DEGRADED_AUTH` do canal; estacionar não consome rodada) e
+    `CANCELLED` (terminal, de qualquer estado não terminal exceto
+    `MERGED`) fazem parte da máquina. Retomada é restrita pela
+    origem registrada no store (`RESUME_TARGETS`): `WAITING_AUTH`
+    volta exatamente à origem e `ESCALATED` só fecha o impasse —
+    nenhum dos dois pula CI ou gate, e estacionar/escalar/retomar
+    não troca o `head_sha` registrado (commit novo só entra pelo
+    fluxo normal, via `CI_PENDING`). O `orchestrator.yml` é
+    validado por schema semântico (`orchestrator/profile.py`,
+    chave desconhecida falha) e consumido: `verify.sh` valida,
+    o workflow lê `verify.required_checks` pelo loader e o
+    gateway nasce dos defaults do perfil
+    (`ProviderGateway.from_profile`). Perfil inválido nunca vira
+    default silencioso; autonomia atual autônoma sem
+    `gatekeeper_app_installed=true` é perfil inválido.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

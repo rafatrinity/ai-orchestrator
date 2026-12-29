@@ -72,3 +72,33 @@ class InvalidTransitionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EscalationCancelAuthTest(unittest.TestCase):
+    def test_escalated_reachable_and_resumable(self):
+        self.assertTrue(can_transition("CONSENSUS", "ESCALATED"))
+        self.assertTrue(can_transition("IN_REVIEW", "ESCALATED"))
+        self.assertTrue(can_transition("ESCALATED", "READY"))
+        self.assertTrue(can_transition("ESCALATED", "IN_REVIEW"))
+        self.assertFalse(can_transition("ESCALATED", "READY_TO_MERGE"))
+        self.assertFalse(can_transition("ESCALATED", "MERGED"))
+
+    def test_cancelled_terminal_from_non_terminal_not_merged(self):
+        for state in TaskState:
+            expected = state not in (
+                TaskState.MERGED, TaskState.POST_MERGE_CHECK,
+                TaskState.CANCELLED)
+            self.assertEqual(can_transition(state, "CANCELLED"), expected,
+                             state)
+        self.assertTrue(is_terminal("CANCELLED"))
+        for target in TaskState:
+            self.assertFalse(can_transition("CANCELLED", target))
+
+    def test_waiting_auth_parks_and_resumes_without_gate_shortcut(self):
+        for origin in ("CONSENSUS", "IN_PROGRESS", "IN_REVIEW",
+                       "WAITING_REVIEWER", "ACTION_REQUIRED"):
+            self.assertTrue(can_transition(origin, "WAITING_AUTH"), origin)
+            self.assertTrue(can_transition("WAITING_AUTH", origin), origin)
+        self.assertFalse(can_transition("WAITING_AUTH", "READY_TO_MERGE"))
+        self.assertFalse(can_transition("WAITING_AUTH", "CI_PENDING"))
+        self.assertFalse(is_terminal("WAITING_AUTH"))

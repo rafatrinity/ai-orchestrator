@@ -4,69 +4,69 @@
   "reviewer_family": "google",
   "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf",
+  "head_sha": "8251e983582a9abfbb3411be690fbefe58f12903",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
-      "category": "gate",
-      "location": "orchestrator/review_gate.py",
-      "description": "Gate reprovado gravava round append-only e travava correção no mesmo round",
-      "suggested_fix": "Só gravar round com gate fechado + teste CLI",
+      "category": "store",
+      "location": "orchestrator/store.py",
+      "description": "Estacionar/escalar/retomar aceitava head_sha novo, pulando RETEST/CI ao voltar para IN_REVIEW",
+      "suggested_fix": "Recusar troca de head ao entrar/sair de ESCALATED/WAITING_AUTH + testes",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf"
+      "commit_sha": "8251e983582a9abfbb3411be690fbefe58f12903"
     },
     {
       "id": "REV-002",
       "severity": "IMPROVEMENT",
-      "category": "evidence",
-      "location": "orchestrator/evidence.py",
-      "description": "check-runs sem paginação, mais recente por id, legacy statuses fora",
-      "suggested_fix": "Paginar, timestamp, documentar só check-runs",
+      "category": "profile",
+      "location": "orchestrator/profile.py",
+      "description": "Tipos errados vazavam TypeError ou passavam (schema_version 1.0, enum lista/mapa, chaves mistas, numero gigante)",
+      "suggested_fix": "Validar tipo antes de hash/sort/conversao, erro nomeado",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf"
+      "commit_sha": "8251e983582a9abfbb3411be690fbefe58f12903"
     },
     {
       "id": "REV-003",
       "severity": "IMPROVEMENT",
-      "category": "evidence",
-      "location": "orchestrator/evidence.py",
-      "description": "DEFERRED aceita issue fechada/sem vínculo",
-      "suggested_fix": "Exigir aberta/vinculada em fatia seguinte",
-      "disposition": "DEFERRED_TO_ISSUE",
-      "issue_number": 15,
-      "rationale": "Fora da fatia 1; registrado na #15 para fatia seguinte"
+      "category": "profile",
+      "location": "orchestrator/profile.py",
+      "description": "required_checks com virgula/quebra quebraria o transporte por virgula workflow-CLI",
+      "suggested_fix": "Rejeitar virgula/quebra/controle em nome de check",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8251e983582a9abfbb3411be690fbefe58f12903"
     },
     {
       "id": "REV-004",
       "severity": "IMPROVEMENT",
-      "category": "evidence",
-      "location": "orchestrator/evidence.py",
-      "description": "resolve_commit sem validar hex; multi-commit sem checks",
-      "suggested_fix": "Validar hex e documentar regra",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf"
+      "category": "states",
+      "location": "orchestrator/states.py",
+      "description": "ESCALATED/WAITING_AUTH so de subconjunto de origens e retomada sem payload de decisao humana/reauth",
+      "suggested_fix": "Ampliar origens e registrar decisao quando houver runner",
+      "disposition": "DEFERRED_TO_ISSUE",
+      "issue_number": 11,
+      "rationale": "Fora desta fatia; limite registrado na #11"
     },
     {
       "id": "REV-005",
       "severity": "IMPROVEMENT",
-      "category": "store",
-      "location": "orchestrator/store.py",
-      "description": "Round por PR reseta em PR novo; pulo/mesmo SHA aceitos",
-      "suggested_fix": "Vincular mission_id em fatia seguinte",
+      "category": "profile",
+      "location": "orchestrator/profile.py",
+      "description": "gatekeeper_app_installed/autonomy.current autodeclarados no perfil nao provam instalacao/ativacao do App",
+      "suggested_fix": "Prova real de instalacao/identidade/ativacao no App",
       "disposition": "DEFERRED_TO_ISSUE",
-      "issue_number": 15,
-      "rationale": "Depende do motor/mission_id; registrado na #15"
+      "issue_number": 5,
+      "rationale": "Depende do App porteiro; limite registrado na #5"
     },
     {
       "id": "REV-006",
-      "severity": "NIT",
-      "category": "evidence",
-      "location": "orchestrator/evidence.py",
-      "description": "strip em path e frase ADR desatualizada",
-      "suggested_fix": "Preservar espaços literais e corrigir ADR",
+      "severity": "IMPROVEMENT",
+      "category": "profile",
+      "location": "orchestrator/profile.py",
+      "description": "repository aceitava ../.., ./repo, owner/repo. fora do formato GitHub",
+      "suggested_fix": "Regex estrita owner/repo + rejeitar .git/ponto final",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf"
+      "commit_sha": "8251e983582a9abfbb3411be690fbefe58f12903"
     }
   ]
 }

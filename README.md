@@ -71,7 +71,12 @@ As decisões fundadoras estão em
 confiança, operação, prioridades recalculadas e cortes do MVP em
 [`docs/adr/0002-confianca-operacao-e-cortes.md`](docs/adr/0002-confianca-operacao-e-cortes.md).
 Regras de processo para agentes e humanos: [`AGENTS.md`](AGENTS.md).
-Perfil deste repositório: [`orchestrator.yml`](orchestrator.yml).
+Perfil deste repositório: [`orchestrator.yml`](orchestrator.yml),
+validado por schema semântico e consumido pelo código
+(`orchestrator/profile.py`: checks exigidos, defaults do gateway,
+autonomia/escalação validados; inválido falha fechado). A máquina
+de estados inclui `ESCALATED`, `WAITING_AUTH` e `CANCELLED`
+(terminal), com retomada restrita pela origem no store.
 
 ## Desenvolvimento
 
