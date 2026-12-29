@@ -43,7 +43,14 @@ novo commit.
 
 Cada PR carrega `.orchestrator/review.json` com o review estruturado
 mais recente; o workflow `review-gate` valida o arquivo e falha
-fechado sem ele ou com gate aberto (contrato no `AGENTS.md`).
+fechado sem ele ou com gate aberto (contrato no `AGENTS.md`). Desde
+a fatia 1 da issue #15, o gate também verifica evidência contra a
+API do GitHub (`orchestrator/evidence.py`): commit de `FIXED_IN_PR`
+existente/ancestral com checks verdes, issue de
+`DEFERRED_TO_ISSUE` existente, `docs_sync` conferido contra o diff
+e checks exigidos do perfil no SHA exato. Proveniência
+(attestation fora da branch + verificador independente do PR)
+ainda não existe e exige o App porteiro — ver ADR 0002.
 
 O provider gateway (`orchestrator/providers.py`) decide qual canal
 (provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
@@ -60,7 +67,9 @@ família nova.
 ## Decisões
 
 As decisões fundadoras estão em
-[`docs/adr/0001-orquestrador-v2-decisoes-fundadoras.md`](docs/adr/0001-orquestrador-v2-decisoes-fundadoras.md).
+[`docs/adr/0001-orquestrador-v2-decisoes-fundadoras.md`](docs/adr/0001-orquestrador-v2-decisoes-fundadoras.md);
+confiança, operação, prioridades recalculadas e cortes do MVP em
+[`docs/adr/0002-confianca-operacao-e-cortes.md`](docs/adr/0002-confianca-operacao-e-cortes.md).
 Regras de processo para agentes e humanos: [`AGENTS.md`](AGENTS.md).
 Perfil deste repositório: [`orchestrator.yml`](orchestrator.yml).
 

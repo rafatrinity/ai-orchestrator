@@ -25,10 +25,19 @@ jobs:
     # Check do gate de merge (issue #2), ainda NÃO required no
     # ruleset. Depende do verify verde no mesmo SHA (sem duplicar o
     # job): verify vermelho => este job é pulado, nunca liberado.
-    # Fail-closed: sem review.json válido, aprovado e vinculado ao
-    # head real, falha.
+    # Fail-closed: sem review.json válido, aprovado, vinculado ao
+    # head real e com evidência existente (issue #15 fatia 1:
+    # FIXED_IN_PR/DEFERRED_TO_ISSUE conferidos via API, docs_sync
+    # contra o diff, checks exigidos do perfil no SHA exato), falha.
+    # Limite conhecido (ADR 0002): o avaliador roda do head do PR e
+    # o veredito é autodeclarado; proveniência/verificador
+    # independente exigem o App (#5).
     if: github.event_name == 'pull_request'
     needs: verify
+    permissions:
+      contents: read
+      checks: read
+      issues: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,25 +47,35 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check pyyaml
       - name: Review gate
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           reviewed="$(python3 -c "import json; print(json.load(open('.orchestrator/review.json')).get('head_sha',''))" 2>/dev/null || true)"
-          changed=""
+          : > /tmp/changed-since-review.nul
           if [ -n "$reviewed" ] && [ "$reviewed" != "$HEAD_SHA" ]; then
             # Fail-closed: SHA revisado precisa ser ancestral do head;
             # sem ancestralidade o diff pode esconder código (história
-            # reescrita/forçada) e o vínculo não vale.
+            # reescrita/forçada) e o vínculo não vale. Paths em NUL:
+            # vírgula/espaço em nome de arquivo não quebra o parsing.
             if git merge-base --is-ancestor "$reviewed" "$HEAD_SHA"; then
-              changed="$(git diff --name-only "$reviewed..$HEAD_SHA" | paste -sd, - || true)"
+              git diff --name-only -z "$reviewed..$HEAD_SHA" > /tmp/changed-since-review.nul
             else
               echo "review-gate: SHA revisado $reviewed não é ancestral do head $HEAD_SHA" >&2
-              changed="__reviewed_not_ancestor__"
+              printf '__reviewed_not_ancestor__\0' > /tmp/changed-since-review.nul
             fi
           fi
+          git diff --name-only -z "$BASE_SHA...$HEAD_SHA" > /tmp/changed-paths.nul
+          # Checks exigidos vêm do perfil, não hardcoded no workflow.
+          required="$(python3 -c "import yaml; print(','.join(yaml.safe_load(open('orchestrator.yml'))['verify']['required_checks']))")"
           python -m orchestrator.review_gate \
             --review .orchestrator/review.json \
-            --ci-green true \
             --head-sha "$HEAD_SHA" \
-            --changed-since-review "$changed"
+            --changed-since-review-file /tmp/changed-since-review.nul \
+            --changed-paths-file /tmp/changed-paths.nul \
+            --verify-evidence \
+            --required-checks "$required"

@@ -4,27 +4,69 @@
   "reviewer_family": "google",
   "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "0cf1f53c3b2066c9ebc15b91a9ce265352d763d2",
+  "head_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
-      "category": "circuit-breaker",
-      "location": "orchestrator/providers.py record_probe_result",
-      "description": "Probe em voo ignorava estado atual: sucesso sobrescrevia DISABLED/DEGRADED_AUTH/COOLDOWN novo para HEALTHY e falha genérica encurtava cooldown novo",
-      "suggested_fix": "Na transação, exigir status probeável e cooldown_until não-None vencido antes de aplicar; senão deletar a lease do probe e descartar com GatewayError",
+      "category": "gate",
+      "location": "orchestrator/review_gate.py",
+      "description": "Gate reprovado gravava round append-only e travava correção no mesmo round",
+      "suggested_fix": "Só gravar round com gate fechado + teste CLI",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "0cf1f53c3b2066c9ebc15b91a9ce265352d763d2"
+      "commit_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf"
     },
     {
       "id": "REV-002",
-      "severity": "BLOCKER",
-      "category": "circuit-breaker",
-      "location": "orchestrator/providers.py record_outcome/_release_lease_locked",
-      "description": "record_outcome aceitava lease expirada e lease de probe, aplicando outcome fora do ciclo de probe",
-      "suggested_fix": "Recusar probe != 0 e expires_at <= now em _release_lease_locked, antes de _apply_outcome",
+      "severity": "IMPROVEMENT",
+      "category": "evidence",
+      "location": "orchestrator/evidence.py",
+      "description": "check-runs sem paginação, mais recente por id, legacy statuses fora",
+      "suggested_fix": "Paginar, timestamp, documentar só check-runs",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "0cf1f53c3b2066c9ebc15b91a9ce265352d763d2"
+      "commit_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf"
+    },
+    {
+      "id": "REV-003",
+      "severity": "IMPROVEMENT",
+      "category": "evidence",
+      "location": "orchestrator/evidence.py",
+      "description": "DEFERRED aceita issue fechada/sem vínculo",
+      "suggested_fix": "Exigir aberta/vinculada em fatia seguinte",
+      "disposition": "DEFERRED_TO_ISSUE",
+      "issue_number": 15,
+      "rationale": "Fora da fatia 1; registrado na #15 para fatia seguinte"
+    },
+    {
+      "id": "REV-004",
+      "severity": "IMPROVEMENT",
+      "category": "evidence",
+      "location": "orchestrator/evidence.py",
+      "description": "resolve_commit sem validar hex; multi-commit sem checks",
+      "suggested_fix": "Validar hex e documentar regra",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf"
+    },
+    {
+      "id": "REV-005",
+      "severity": "IMPROVEMENT",
+      "category": "store",
+      "location": "orchestrator/store.py",
+      "description": "Round por PR reseta em PR novo; pulo/mesmo SHA aceitos",
+      "suggested_fix": "Vincular mission_id em fatia seguinte",
+      "disposition": "DEFERRED_TO_ISSUE",
+      "issue_number": 15,
+      "rationale": "Depende do motor/mission_id; registrado na #15"
+    },
+    {
+      "id": "REV-006",
+      "severity": "NIT",
+      "category": "evidence",
+      "location": "orchestrator/evidence.py",
+      "description": "strip em path e frase ADR desatualizada",
+      "suggested_fix": "Preservar espaços literais e corrigir ADR",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "9e1ec2c16133cf02b9940ee9ddb1fdeb6f2f9eaf"
     }
   ]
 }

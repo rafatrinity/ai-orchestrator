@@ -77,6 +77,21 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     fail-closed sem orçamento registrado. Re-registrar canal ou
     alternar kill-switch nunca reseta o circuit breaker.
 
+11. **Evidência verificada, proveniência ainda não (issue #15,
+    ADR 0002).** O gate confere existência, não só forma:
+    `FIXED_IN_PR` exige commit existente, ancestral do head e
+    checks exigidos verdes nele; `DEFERRED_TO_ISSUE` exige issue
+    existente; `docs_sync=SYNCED` é conferido contra o diff (código
+    sem docs bloqueia); CI verde são os checks exigidos do perfil
+    no SHA exato, consultados — não booleano declarado; `round` é
+    persistido no store, monotônico por repo+PR+SHA. Verificador
+    indisponível bloqueia (fail-closed). Isto **não** é
+    proveniência: veredito/famílias seguem autodeclarados e o
+    avaliador roda do head do PR até attestation fora da branch +
+    verificador independente via App (#5). Entrega ≠ ativação:
+    capacidade provada em modo prova não liga autonomia; ativação
+    é decisão de Rafael, por repo, após gate de confiança e piloto.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

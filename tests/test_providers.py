@@ -658,7 +658,7 @@ class ProviderGatewayTest(unittest.TestCase):
         conn.commit()
         conn.close()
         self.store = Store(self.db)
-        self.assertEqual(self.store.schema_version, 2)
+        self.assertEqual(self.store.schema_version, 3)
         self.assertIsNotNone(self.store.get_task("t1"))
         self.gateway = ProviderGateway(self.store, clock=lambda: self.now)
         self._register()
