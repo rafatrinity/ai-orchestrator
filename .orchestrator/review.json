@@ -1,19 +1,70 @@
 {
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
-  "reviewer_family": "google",
-  "round": 1,
+  "reviewer_family": "openai",
+  "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "1d8997a6c74aaede85f4c87bfa0b30b6369de5c4",
+  "head_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a",
   "items": [
     {
       "id": "REV-001",
       "severity": "IMPROVEMENT",
       "category": "harness",
-      "location": "orchestrator/harness.py",
-      "description": "aguardando revisão cruzada rodada 1 do harness Gemini+sandbox",
-      "suggested_fix": "revisar adversarialmente sandbox/allowlist/injection/usage",
-      "disposition": "PENDING"
+      "location": "orchestrator/harness.py canonical_rel/write_file",
+      "description": "canonicalizar antes do deny de governança",
+      "suggested_fix": "canonicalizar antes do deny de governança",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+    },
+    {
+      "id": "REV-002",
+      "severity": "IMPROVEMENT",
+      "category": "harness",
+      "location": "orchestrator/harness.py Sandbox.run_verify",
+      "description": "run_verify fail-closed sem bubblewrap",
+      "suggested_fix": "run_verify fail-closed sem bubblewrap",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+    },
+    {
+      "id": "REV-003",
+      "severity": "IMPROVEMENT",
+      "category": "harness",
+      "location": "orchestrator/providers.py authorize_call; harness._generate",
+      "description": "orçamento por chamada: authorize_call no gateway, maxOutputTokens, teto requests",
+      "suggested_fix": "orçamento por chamada: authorize_call no gateway, maxOutputTokens, teto requests",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+    },
+    {
+      "id": "REV-004",
+      "severity": "IMPROVEMENT",
+      "category": "harness",
+      "location": "orchestrator/harness.py _generate/_actual_tokens",
+      "description": "usage ausente/inválido/bool não vira zero",
+      "suggested_fix": "usage ausente/inválido/bool não vira zero",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+    },
+    {
+      "id": "REV-005",
+      "severity": "IMPROVEMENT",
+      "category": "harness",
+      "location": "orchestrator/harness.py author/review; mission._author",
+      "description": "verify falho outcome verify_failed + evidência ao revisor",
+      "suggested_fix": "verify falho outcome verify_failed + evidência ao revisor",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+    },
+    {
+      "id": "REV-006",
+      "severity": "IMPROVEMENT",
+      "category": "harness",
+      "location": "orchestrator/harness.py Sandbox.search_text",
+      "description": "search_text sem seguir symlink",
+      "suggested_fix": "search_text sem seguir symlink",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
     }
   ]
 }
