@@ -346,9 +346,21 @@ class GitHubRealClient:
         return sha
 
     def _git(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["git", "-C", str(self.repo_path), *args],
-            capture_output=True, text=True, timeout=120)
+        try:
+            return subprocess.run(
+                ["git", "-C", str(self.repo_path), *args],
+                capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            # TimeoutExpired carrega cmd/stdout/stderr parciais, que
+            # podem citar URL/credencial: nunca atravessa nem encadeia.
+            # Só a operação (primeiro arg, vocabulário nosso) e o teto.
+            raise GitHubError(
+                f"git {args[0] if args else '?'} timeout após 120s"
+            ) from None
+        except OSError as exc:
+            raise GitHubError(
+                f"git {args[0] if args else '?'} falhou: "
+                f"{type(exc).__name__}") from None
 
     def _git_push(self, repo: str, branch: str, head_sha: str,
                   expected: str | None) -> None:
@@ -391,7 +403,7 @@ class GitHubRealClient:
                 return branch
             try:
                 self._pusher(repo, branch, head_sha, remote)
-            except GitHubError as exc:
+            except Exception as exc:  # noqa: BLE001 - ver comentário
                 # Efeito pode ter pousado e a resposta se perdido:
                 # reconsulta antes de repetir ou desistir. A exceção
                 # do pusher não atravessa (pode citar URL/credencial).

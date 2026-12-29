@@ -238,7 +238,9 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     de corrida externa mantendo o comentário mais antigo.
     Exceção do transporte/pusher nunca atravessa nem encadeia
     (`from None`, só o tipo) — causa pode carregar header/
-    credencial. Mensagem/stderr ecoados passam por redação
+    credencial; `TimeoutExpired` do git (cmd/stdout/stderr
+    parciais na bagagem) vira `GitHubError` sanitizado, sem ecoar
+    saída. Mensagem/stderr ecoados passam por redação
     genérica (`_redact`): Authorization de qualquer esquema,
     header-like (nome hifenizado ou sensível, cookie incluído),
     userinfo de URL e parâmetro sensível de query/fragmento/form

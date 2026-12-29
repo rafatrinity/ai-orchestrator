@@ -12,6 +12,7 @@ import traceback
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 from orchestrator.github_client import (GitHubError, GitHubRealClient,
                                         _redact)
@@ -519,6 +520,63 @@ class GitPushTest(unittest.TestCase):
             with self.assertRaises(GitHubError) as ctx:
                 client._git_push(REPO, "mission/m1", HEAD, None)
             self.assertIn("não existe no checkout", str(ctx.exception))
+
+    def test_push_stderr_secret_redacted_in_traceback(self):
+        secret = "SEGREDO123"
+        client = GitHubRealClient()
+        procs = [
+            subprocess.CompletedProcess(
+                [], 0, stdout=f"git@github.com:{REPO}.git\n", stderr=""),
+            subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+            subprocess.CompletedProcess(
+                [], 1, stdout="",
+                stderr=f"fatal: Authorization: CustomScheme {secret}\n"),
+        ]
+        with mock.patch.object(client, "_git", side_effect=procs):
+            with self.assertRaises(GitHubError) as ctx:
+                client._git_push(REPO, "mission/m1", HEAD, None)
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(secret, rendered)
+        self.assertIn("[redacted]", rendered)
+
+    def test_git_timeout_output_never_leaks_in_traceback(self):
+        # TimeoutExpired carrega cmd/stdout/stderr parciais: a
+        # conversão sanitizada (from None) não pode ecoar nenhum.
+        secret = "SEGREDO123"
+        client = GitHubRealClient()
+        expired = subprocess.TimeoutExpired(
+            cmd=["git", "push", f"https://user:{secret}@github.com/x"],
+            timeout=120,
+            output=f"Authorization: CustomScheme {secret}",
+            stderr=f"fatal: token={secret}")
+        with mock.patch("orchestrator.github_client.subprocess.run",
+                        side_effect=expired):
+            with self.assertRaises(GitHubError) as ctx:
+                client._git("push", "origin", "x")
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn("TimeoutExpired", rendered)
+        self.assertIn("timeout", str(ctx.exception))
+        self.assertTrue(ctx.exception.__suppress_context__)
+
+    def test_pusher_timeout_expired_converted_by_ensure_branch(self):
+        # Mesmo um pusher injetado levantando TimeoutExpired cru não
+        # atravessa ensure_branch com stdout/stderr na bagagem.
+        secret = "SEGREDO123"
+        api = MockGitHub()
+
+        def pusher(repo, branch, head_sha, expected):
+            raise subprocess.TimeoutExpired(
+                cmd=["git", "push"], timeout=120,
+                output=secret, stderr=f"Authorization: Bearer {secret}")
+
+        client = GitHubRealClient(transport=api, pusher=pusher,
+                                  sleeper=lambda _: None, max_attempts=1)
+        with self.assertRaises(GitHubError) as ctx:
+            client.ensure_branch(REPO, "mission/m1", HEAD)
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(secret, rendered)
+        self.assertIn("TimeoutExpired", rendered)  # só o tipo
 
 
 class CliGithubTest(unittest.TestCase):
