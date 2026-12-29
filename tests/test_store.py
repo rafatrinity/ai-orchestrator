@@ -18,7 +18,7 @@ class StoreTest(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def _task_in_review(self, task_id="t1", head="abc1234"):
+    def _task_in_review(self, task_id="t1", head="a"*40):
         self.store.create_task(task_id, run_id=f"{task_id}-create",
                                repo="rafatrinity/ai-orchestrator", head_sha=head)
         for i, target in enumerate(
@@ -28,12 +28,12 @@ class StoreTest(unittest.TestCase):
                                   head_sha=head)
 
     def test_migration_idempotent_and_reopen(self):
-        self.assertEqual(self.store.schema_version, 3)
+        self.assertEqual(self.store.schema_version, 4)
         self.store.migrate()
         self.store.migrate()
         self.store.close()
         self.store = Store(self.db)
-        self.assertEqual(self.store.schema_version, 3)
+        self.assertEqual(self.store.schema_version, 4)
 
     def test_future_schema_refused(self):
         conn = sqlite3.connect(self.db)
@@ -75,7 +75,7 @@ class StoreTest(unittest.TestCase):
                 conn.commit()
                 conn.close()
         self.store.migrate()
-        self.assertEqual(self.store.schema_version, 3)
+        self.assertEqual(self.store.schema_version, 4)
 
     def test_create_and_transition_happy_path_events(self):
         self._task_in_review()
@@ -85,8 +85,8 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(kinds, ["created"] + ["transition"] * 5)
 
     def test_run_id_idempotent_no_duplicate_effect(self):
-        first = self.store.create_task("t1", run_id="r1", head_sha="abc1234")
-        again = self.store.create_task("t1", run_id="r1", head_sha="abc1234")
+        first = self.store.create_task("t1", run_id="r1", head_sha="a"*40)
+        again = self.store.create_task("t1", run_id="r1", head_sha="a"*40)
         self.assertEqual(first, again)
         self.assertEqual(len(self.store.events("t1")), 1)
 
@@ -129,7 +129,7 @@ class StoreTest(unittest.TestCase):
     def test_guard_gate_open_reasons_named(self):
         self._task_in_review()
         self.store.record_gate(
-            "t1", "abc1234", GateResult(False, ["itens REV pendentes: REV-001"])
+            "t1", "a"*40, GateResult(False, ["itens REV pendentes: REV-001"])
         )
         with self.assertRaises(GuardRejected) as ctx:
             self.store.transition("t1", "READY_TO_MERGE", run_id="g1")
@@ -137,19 +137,19 @@ class StoreTest(unittest.TestCase):
 
     def test_guard_gate_for_other_sha_does_not_count(self):
         self._task_in_review()
-        self.store.record_gate("t1", "def5678", GateResult(True, []))
+        self.store.record_gate("t1", "b"*40, GateResult(True, []))
         with self.assertRaises(GuardRejected):
             self.store.transition("t1", "READY_TO_MERGE", run_id="g1")
 
     def test_guard_latest_gate_record_wins(self):
         self._task_in_review()
-        self.store.record_gate("t1", "abc1234", GateResult(True, []))
+        self.store.record_gate("t1", "a"*40, GateResult(True, []))
         self.store.record_gate(
-            "t1", "abc1234", GateResult(False, ["CI não verde no SHA do head"])
+            "t1", "a"*40, GateResult(False, ["CI não verde no SHA do head"])
         )
         with self.assertRaises(GuardRejected):
             self.store.transition("t1", "READY_TO_MERGE", run_id="g1")
-        self.store.record_gate("t1", "abc1234", GateResult(True, []))
+        self.store.record_gate("t1", "a"*40, GateResult(True, []))
         ok = self.store.transition("t1", "READY_TO_MERGE", run_id="g2")
         self.assertEqual(ok["to_state"], "READY_TO_MERGE")
         merged = self.store.transition("t1", "MERGED", run_id="g3")
@@ -158,12 +158,12 @@ class StoreTest(unittest.TestCase):
     def test_retest_to_in_review_only_without_new_commit(self):
         self._task_in_review()
         self.store.transition("t1", "ACTION_REQUIRED", run_id="a1")
-        self.store.transition("t1", "RETEST", run_id="a2", head_sha="abc1234")
+        self.store.transition("t1", "RETEST", run_id="a2", head_sha="a"*40)
         with self.assertRaises(GuardRejected):
             self.store.transition("t1", "IN_REVIEW", run_id="a3",
-                                  head_sha="fff9999")
+                                  head_sha="c"*40)
         ok = self.store.transition("t1", "IN_REVIEW", run_id="a4",
-                                   head_sha="abc1234")
+                                   head_sha="a"*40)
         self.assertEqual(ok["to_state"], "IN_REVIEW")
 
     def test_retest_unknown_head_must_go_through_ci(self):
@@ -217,13 +217,13 @@ class StoreTest(unittest.TestCase):
         # Cenário exato do bloqueante: gate True no SHA conhecido,
         # transition informando SHA novo não pode reusar nem sobrescrever.
         self._task_in_review()
-        self.store.record_gate("t1", "abc1234", GateResult(True, []))
+        self.store.record_gate("t1", "a"*40, GateResult(True, []))
         with self.assertRaises(GuardRejected):
             self.store.transition("t1", "READY_TO_MERGE", run_id="g1",
-                                  head_sha="def5678")
+                                  head_sha="b"*40)
         task = self.store.get_task("t1")
         self.assertEqual(task["state"], "IN_REVIEW")
-        self.assertEqual(task["head_sha"], "abc1234")
+        self.assertEqual(task["head_sha"], "a"*40)
 
     def test_empty_head_sha_rejected_everywhere(self):
         for bad in ("", "   ", 123, []):
@@ -235,13 +235,13 @@ class StoreTest(unittest.TestCase):
                 self.store.transition("t1", "ACTION_REQUIRED",
                                       run_id=f"a-{bad!r}", head_sha=bad)
         # Head conhecido não foi apagado.
-        self.assertEqual(self.store.get_task("t1")["head_sha"], "abc1234")
+        self.assertEqual(self.store.get_task("t1")["head_sha"], "a"*40)
         self.assertEqual(self.store.get_task("t1")["state"], "IN_REVIEW")
 
     def test_empty_head_does_not_bypass_retest_guard(self):
         self._task_in_review()
         self.store.transition("t1", "ACTION_REQUIRED", run_id="a1")
-        self.store.transition("t1", "RETEST", run_id="a2", head_sha="abc1234")
+        self.store.transition("t1", "RETEST", run_id="a2", head_sha="a"*40)
         with self.assertRaises(StoreError):
             self.store.transition("t1", "IN_REVIEW", run_id="a3", head_sha="")
         self.assertEqual(self.store.get_task("t1")["state"], "RETEST")
@@ -252,15 +252,15 @@ class StoreTest(unittest.TestCase):
             with self.assertRaises(StoreError, msg=repr(bad)):
                 self.store.record_gate("t1", bad, GateResult(True, []))
         before = len(self.store.events("t1"))
-        self.store.record_gate("t1", "abc1234", GateResult(True, []))
+        self.store.record_gate("t1", "a"*40, GateResult(True, []))
         events = self.store.events("t1")
         self.assertEqual(len(events), before + 1)
         self.assertEqual(events[-1]["kind"], "gate_recorded")
-        self.assertEqual(events[-1]["head_sha"], "abc1234")
+        self.assertEqual(events[-1]["head_sha"], "a"*40)
 
     def test_gate_records_append_only(self):
         self._task_in_review()
-        self.store.record_gate("t1", "abc1234", GateResult(True, []))
+        self.store.record_gate("t1", "a"*40, GateResult(True, []))
         conn = sqlite3.connect(self.db)
         with self.assertRaises(sqlite3.IntegrityError):
             conn.execute("UPDATE gate_records SET allowed = 0")
@@ -323,23 +323,23 @@ class ResumeGuardTest(unittest.TestCase):
         # REV-001 (PR #23): ACTION_REQUIRED -> ESCALATED -> IN_REVIEW
         # com head novo pularia RETEST/CI; trocar head ao estacionar
         # ou ao retomar é recusado e nada grava.
-        self.store.create_task("t1", run_id="c", head_sha="abc1234")
+        self.store.create_task("t1", run_id="c", head_sha="a"*40)
         for t in ("CONSENSUS", "READY", "IN_PROGRESS", "CI_PENDING",
                   "IN_REVIEW", "ACTION_REQUIRED"):
             self.go(t)
         with self.assertRaises(GuardRejected):
             self.store.transition("t1", "ESCALATED", run_id="e1",
-                                  head_sha="fff9999")
+                                  head_sha="c"*40)
         self.go("ESCALATED")
         with self.assertRaises(GuardRejected):
             self.store.transition("t1", "IN_REVIEW", run_id="e2",
-                                  head_sha="fff9999")
+                                  head_sha="c"*40)
         task = self.store.get_task("t1")
         self.assertEqual(task["state"], "ESCALATED")
-        self.assertEqual(task["head_sha"], "abc1234")
+        self.assertEqual(task["head_sha"], "a"*40)
         # Mesmo head retoma normalmente.
         self.store.transition("t1", "IN_REVIEW", run_id="e3",
-                              head_sha="abc1234")
+                              head_sha="a"*40)
 
     def test_waiting_auth_resume_cannot_introduce_head(self):
         self.store.create_task("t1", run_id="c")  # head desconhecido
@@ -347,7 +347,7 @@ class ResumeGuardTest(unittest.TestCase):
             self.go(t)
         with self.assertRaises(GuardRejected):
             self.store.transition("t1", "IN_PROGRESS", run_id="w1",
-                                  head_sha="abc1234")
+                                  head_sha="a"*40)
         self.assertIsNone(self.store.get_task("t1")["head_sha"])
 
     def test_cancelled_terminal_in_store(self):

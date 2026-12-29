@@ -51,3 +51,40 @@ def require_family(value: object, *, field: str = "family") -> str:
             f"allowlist: {sorted(KNOWN_FAMILIES)}"
         )
     return normalized
+
+
+# Registro conhecido model -> família (issue #18). Prefixo do nome do
+# modelo (após eventual "provedor/"), não do canal: "openai/gpt-oss"
+# via Groq continua openai. Modelo desconhecido é recusado no
+# registro do canal — família não se declara contra o modelo.
+# Adicionar modelo/família é mudança de código revisável aqui.
+MODEL_FAMILY_PREFIXES = (
+    ("claude", "anthropic"),
+    ("gemini", "google"),
+    ("gpt", "openai"),
+    ("chatgpt", "openai"),
+    ("codex", "openai"),
+    ("o1", "openai"),
+    ("o3", "openai"),
+    ("o4", "openai"),
+    ("grok", "xai"),
+    ("llama", "meta"),
+    ("mistral", "mistral"),
+    ("mixtral", "mistral"),
+    ("codestral", "mistral"),
+    ("qwen", "qwen"),
+    ("deepseek", "deepseek"),
+)
+
+
+def family_for_model(value: object) -> str | None:
+    """Família conhecida do modelo ou ``None`` (desconhecido)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    model = value.strip().casefold().rsplit("/", 1)[-1]
+    for prefix, family in MODEL_FAMILY_PREFIXES:
+        rest = model[len(prefix):]
+        if model.startswith(prefix) and (
+                not rest or rest[0] in "-._" or rest[0].isdigit()):
+            return family
+    return None

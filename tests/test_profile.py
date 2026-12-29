@@ -99,7 +99,7 @@ class ProfileTest(unittest.TestCase):
             store = Store(Path(tmp) / "s.sqlite3")
             gw = ProviderGateway.from_profile(store, profile,
                                               clock=lambda: 1000.0)
-            gw.register_channel("a-api", provider="a", model="m",
+            gw.register_channel("a-api", provider="a", model="gemini",
                                 channel="api", family="google",
                                 capabilities=["review"])
             selection = gw.acquire("review")

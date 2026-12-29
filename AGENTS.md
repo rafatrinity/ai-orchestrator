@@ -111,6 +111,21 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     default silencioso; autonomia atual autônoma sem
     `gatekeeper_app_installed=true` é perfil inválido.
 
+13. **Contratos fechados do núcleo (issue #18).** `head_sha` é
+    sempre SHA completo de 40 hex em toda escrita do store (curto
+    é ambíguo, não é identidade de gate). `record_outcome` exige
+    `lease_id` válido da chamada — outcome sem lease não muda
+    estado/cooldown — e `release` nunca remove lease de probe.
+    Canal só registra com modelo conhecido do registro do núcleo
+    (`family_for_model`) cuja família bate com a declarada, e
+    capability do conjunto conhecido. Orçamento é reserva de
+    pior caso no `acquire`, reconciliada ao efetivo reportado
+    pelo adaptador (`actual_*`/`reconcile_budget`, discrepância
+    registrada, efetivo acima do teto nunca escondido);
+    contadores RPM/TPM/RPD por canal bloqueiam antes do 429.
+    SQLite: `busy_timeout` explícito de 5s, sem WAL por medição
+    (ADR 0002 §3), backup via `Store.backup` com restore testado.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Iterator
 
-from .families import normalize_family, require_family
+from .families import family_for_model, normalize_family, require_family
 from .states import TaskState
 from .store import Store
 
@@ -72,6 +72,10 @@ _PROBEABLE = frozenset(
 )
 
 CHANNEL_KINDS = frozenset({"api", "web"})
+# Capabilities conhecidas do núcleo (issue #18): typo não registra
+# canal que nunca seleciona nem estaciona tarefa em silêncio.
+# Adicionar capability é mudança de código revisável.
+KNOWN_CAPABILITIES = frozenset({"code", "review", "research", "plan", "verify"})
 OUTCOMES = frozenset({"success", "quota", "auth", "timeout", "error"})
 
 _CHANNEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
@@ -100,6 +104,9 @@ class ProviderChannel:
     in_flight: int
     consecutive_latency_failures: int
     last_error_kind: str | None
+    rpm_limit: int | None = None
+    tpm_limit: int | None = None
+    rpd_limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -185,8 +192,12 @@ def _capabilities(values: object) -> tuple[str, ...]:
         if not isinstance(value, str):
             raise GatewayError(f"capability deve ser string: {value!r}")
         capability = value.strip().casefold()
-        if not _CAPABILITY.fullmatch(capability):
-            raise GatewayError(f"capability inválida: {value!r}")
+        if not _CAPABILITY.fullmatch(capability) or \
+                capability not in KNOWN_CAPABILITIES:
+            raise GatewayError(
+                f"capability desconhecida: {value!r}; "
+                f"conhecidas: {sorted(KNOWN_CAPABILITIES)}"
+            )
         normalized.add(capability)
     if not normalized:
         raise GatewayError("capabilities não pode ser vazio")
@@ -197,8 +208,12 @@ def _capability(value: object) -> str:
     if not isinstance(value, str):
         raise GatewayError(f"capability deve ser string: {value!r}")
     capability = value.strip().casefold()
-    if not _CAPABILITY.fullmatch(capability):
-        raise GatewayError(f"capability inválida: {value!r}")
+    if not _CAPABILITY.fullmatch(capability) or \
+            capability not in KNOWN_CAPABILITIES:
+        raise GatewayError(
+            f"capability desconhecida: {value!r}; "
+            f"conhecidas: {sorted(KNOWN_CAPABILITIES)}"
+        )
     return capability
 
 
@@ -320,6 +335,9 @@ class ProviderGateway:
                 row["consecutive_latency_failures"]
             ),
             last_error_kind=row["last_error_kind"],
+            rpm_limit=row["rpm_limit"],
+            tpm_limit=row["tpm_limit"],
+            rpd_limit=row["rpd_limit"],
         )
 
     # -- registro -----------------------------------------------------
@@ -334,6 +352,9 @@ class ProviderGateway:
         family: str,
         capabilities,
         concurrency_limit: int = 1,
+        rpm_limit: int | None = None,
+        tpm_limit: int | None = None,
+        rpd_limit: int | None = None,
         now: float | None = None,
     ) -> ProviderChannel:
         """Registra (ou atualiza metadados de) um canal.
@@ -357,7 +378,28 @@ class ProviderGateway:
             family = require_family(family, field="family")
         except ValueError as exc:
             raise GatewayError(str(exc)) from None
+        model_family = family_for_model(model)
+        if model_family is None:
+            raise GatewayError(
+                f"modelo desconhecido no registro do núcleo: {model!r}; "
+                "adicione-o em orchestrator/families.py via PR revisável"
+            )
+        if model_family != family:
+            raise GatewayError(
+                f"modelo {model!r} é da família {model_family!r}, "
+                f"não {family!r}; família não se declara contra o modelo"
+            )
         caps = _capabilities(capabilities)
+        limits = {}
+        for name, value in (("rpm_limit", rpm_limit),
+                            ("tpm_limit", tpm_limit),
+                            ("rpd_limit", rpd_limit)):
+            if value is not None and (
+                    isinstance(value, bool) or not isinstance(value, int)
+                    or value < 1):
+                raise GatewayError(
+                    f"{name} deve ser inteiro >= 1 ou None: {value!r}")
+            limits[name] = value
         if (
             isinstance(concurrency_limit, bool)
             or not isinstance(concurrency_limit, int)
@@ -373,11 +415,14 @@ class ProviderGateway:
                     "INSERT INTO provider_state (channel_id, provider, model,"
                     " channel, family, status, cooldown_until, capabilities,"
                     " concurrency_limit, consecutive_latency_failures,"
-                    " last_error_kind, created_at, updated_at)"
+                    " last_error_kind, rpm_limit, tpm_limit, rpd_limit,"
+                    " created_at, updated_at)"
                     " VALUES (?, ?, ?, ?, ?, 'HEALTHY', NULL, ?, ?, 0, NULL,"
-                    " ?, ?)",
+                    " ?, ?, ?, ?, ?)",
                     (channel_id, provider, model, channel, family,
-                     json.dumps(list(caps)), concurrency_limit, ts, ts),
+                     json.dumps(list(caps)), concurrency_limit,
+                     limits["rpm_limit"], limits["tpm_limit"],
+                     limits["rpd_limit"], ts, ts),
                 )
                 self._event(channel_id, "registered", ts,
                             {"family": family, "channel": channel})
@@ -390,9 +435,12 @@ class ProviderGateway:
                 self._conn.execute(
                     "UPDATE provider_state SET provider = ?, model = ?,"
                     " channel = ?, capabilities = ?, concurrency_limit = ?,"
+                    " rpm_limit = ?, tpm_limit = ?, rpd_limit = ?,"
                     " updated_at = ? WHERE channel_id = ?",
                     (provider, model, channel, json.dumps(list(caps)),
-                     concurrency_limit, ts, channel_id),
+                     concurrency_limit, limits["rpm_limit"],
+                     limits["tpm_limit"], limits["rpd_limit"],
+                     ts, channel_id),
                 )
                 self._event(channel_id, "metadata_updated", ts, {})
             return self._to_channel(self._row(channel_id), ts)
@@ -427,8 +475,47 @@ class ProviderGateway:
 
     # -- seleção ------------------------------------------------------
 
+    def _rate_blocked_until(self, row, ts: float, requests: int,
+                            tokens: int) -> float | None:
+        """Instante em que a janela libera, ou None se cabe agora.
+
+        Contadores RPM/TPM (60s) e RPD (86400s) sobre o uso
+        registrado (reserva de pior caso, ajustada na reconciliação):
+        cota se descobre antes da chamada, não só no 429.
+        """
+        checks = (
+            (row["rpm_limit"], 60.0, "requests", requests),
+            (row["tpm_limit"], 60.0, "tokens", tokens),
+            (row["rpd_limit"], 86400.0, "requests", requests),
+        )
+        blocked_until = None
+        for limit, window, column, cost in checks:
+            if limit is None:
+                continue
+            used = self._conn.execute(
+                f"SELECT COALESCE(SUM({column}), 0) AS total,"
+                " MIN(created_at) AS oldest FROM provider_usage"
+                " WHERE channel_id = ? AND created_at > ?",
+                (row["channel_id"], ts - window),
+            ).fetchone()
+            if int(used["total"]) + cost > int(limit):
+                until = (float(used["oldest"]) + window
+                         if used["oldest"] is not None else ts + window)
+                blocked_until = (until if blocked_until is None
+                                 else max(blocked_until, until))
+        return blocked_until
+
+    def _record_usage_locked(self, channel_id: str, requests: int,
+                             tokens: int, ts: float) -> None:
+        self._conn.execute(
+            "INSERT INTO provider_usage (channel_id, requests, tokens,"
+            " created_at) VALUES (?, ?, ?, ?)",
+            (channel_id, requests, tokens, ts),
+        )
+
     def _candidates(
-        self, capability: str, exclude_family: str | None, ts: float
+        self, capability: str, exclude_family: str | None, ts: float,
+        *, cost_requests: int = 1, cost_tokens: int = 0,
     ) -> tuple[list[ProviderChannel], float | None, bool, bool]:
         """(selecionáveis, próximo instante, há família distinta, probe devido).
 
@@ -479,6 +566,11 @@ class ProviderGateway:
                     else:
                         probe_due = True
                 continue
+            blocked_until = self._rate_blocked_until(
+                row, ts, cost_requests, cost_tokens)
+            if blocked_until is not None:
+                _note(blocked_until)
+                continue
             if channel.in_flight >= channel.concurrency_limit:
                 lease = self._conn.execute(
                     "SELECT MIN(expires_at) AS expiry FROM provider_leases"
@@ -501,9 +593,13 @@ class ProviderGateway:
         ts: float,
         *,
         for_review: bool,
+        cost_requests: int = 1,
+        cost_tokens: int = 0,
     ) -> Selection:
         selectable, next_available, has_distinct, probe_due = (
-            self._candidates(capability, exclude_family, ts)
+            self._candidates(capability, exclude_family, ts,
+                             cost_requests=cost_requests,
+                             cost_tokens=cost_tokens)
         )
         if selectable:
             return Selection(selectable[0], "canal disponível")
@@ -637,7 +733,9 @@ class ProviderGateway:
         with self._write():
             self._cleanup_expired_leases_locked(ts)
             selection = self._selection(
-                capability, exclude, ts, for_review=for_review
+                capability, exclude, ts, for_review=for_review,
+                cost_requests=max(costs["requests"], 1),
+                cost_tokens=costs["tokens"],
             )
             if not selection.available:
                 return selection
@@ -649,6 +747,22 @@ class ProviderGateway:
                 " acquired_at, expires_at) VALUES (?, ?, 0, ?, ?)",
                 (lease_id, selection.channel.channel_id, ts, ts + ttl),
             )
+            # Reserva de pior caso: o orçamento já contou o custo
+            # estimado; a reconciliação ajusta para o efetivo que o
+            # adaptador reportar. Uso do canal conta a reserva.
+            self._record_usage_locked(
+                selection.channel.channel_id,
+                max(costs["requests"], 1), costs["tokens"], ts)
+            if task_id is not None:
+                self._conn.execute(
+                    "INSERT INTO budget_reservations (lease_id, task_id,"
+                    " channel_id, reserved_rounds, reserved_requests,"
+                    " reserved_tokens, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (lease_id, task_id, selection.channel.channel_id,
+                     costs["rounds"], costs["requests"],
+                     costs["tokens"], ts),
+                )
             self._event(selection.channel.channel_id, "lease_acquired", ts,
                         {"capability": capability, "task_id": task_id})
             channel = self._to_channel(
@@ -657,11 +771,16 @@ class ProviderGateway:
             return Selection(channel, selection.reason, lease_id=lease_id)
 
     def release(self, lease_id: str) -> bool:
-        """Libera uma lease; lease inexistente/já liberada é False."""
+        """Libera lease normal; inexistente/já liberada/de probe é False.
+
+        Lease de probe nunca sai por aqui: só ``record_probe_result``
+        fecha probe, senão o half-open some sem veredito.
+        """
         lease_id = _nonempty(lease_id, field="lease_id")
         with self._write():
             cur = self._conn.execute(
-                "DELETE FROM provider_leases WHERE lease_id = ?", (lease_id,)
+                "DELETE FROM provider_leases"
+                " WHERE lease_id = ? AND probe = 0", (lease_id,)
             )
             return cur.rowcount == 1
 
@@ -672,8 +791,11 @@ class ProviderGateway:
         channel_id: str,
         outcome: str,
         *,
+        lease_id: str,
         retry_after_seconds: float | None = None,
-        lease_id: str | None = None,
+        actual_rounds: int | None = None,
+        actual_requests: int | None = None,
+        actual_tokens: int | None = None,
         now: float | None = None,
     ) -> OutcomeResult:
         """Registra o resultado observado de uma chamada normal.
@@ -681,10 +803,14 @@ class ProviderGateway:
         ``success`` só reabilita canal HEALTHY (zera falhas de
         latência): canal em cooldown/degradado só volta por probe, e
         ``DEGRADED_AUTH`` só por recuperação explícita — sucesso
-        avulso não fura o breaker. Com ``lease_id``, a lease é
-        liberada na mesma transação; ela precisa ser do canal, ser
-        uma lease normal (não de probe) e ainda estar vigente —
-        resultado de lease expirada é descartado sem aplicar outcome.
+        avulso não fura o breaker. ``lease_id`` é obrigatório
+        (issue #18): outcome sem lease não muda estado/cooldown —
+        resultado só vale vinculado à chamada que o produziu. A
+        lease é liberada na mesma transação; precisa ser do canal,
+        normal (não de probe) e vigente — expirada descarta o
+        resultado sem aplicar outcome. ``actual_*`` reportados pelo
+        adaptador reconciliam a reserva de orçamento na mesma
+        transação (omitido = reserva).
         """
         ts = self._now(now)
         if not isinstance(outcome, str) or outcome not in OUTCOMES:
@@ -700,10 +826,19 @@ class ProviderGateway:
                 raise GatewayError(
                     f"retry_after_seconds não pode ser negativo: {retry_after!r}"
                 )
+        actuals = {}
+        for name, value in (("rounds", actual_rounds),
+                            ("requests", actual_requests),
+                            ("tokens", actual_tokens)):
+            if value is not None:
+                actuals[name] = _nonnegative_int(
+                    value, field=f"actual_{name}")
+        lease_id = _nonempty(lease_id, field="lease_id")
         with self._write():
             row = self._require_row(channel_id)
-            if lease_id is not None:
-                self._release_lease_locked(lease_id, row["channel_id"], ts)
+            self._release_lease_locked(lease_id, row["channel_id"], ts)
+            if actuals:
+                self._reconcile_locked(lease_id, actuals, ts)
             result = self._apply_outcome(row, outcome, retry_after, ts)
             self._event(row["channel_id"], f"outcome_{outcome}", ts,
                         {"status": result.status.value,
@@ -1224,3 +1359,117 @@ class ProviderGateway:
             {"costs": dict(costs), "remaining": budget.remaining},
         )
         return budget
+
+    # -- reconciliação reserva x efetivo (issue #18) ------------------
+
+    def reconcile_budget(
+        self,
+        lease_id: str,
+        *,
+        actual_rounds: int | None = None,
+        actual_requests: int | None = None,
+        actual_tokens: int | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Ajusta a reserva ao consumo efetivo reportado pelo adaptador.
+
+        Omitido = reserva (sem discrepância naquele eixo). Efetivo
+        acima do teto não é escondido: o uso real é gravado, a
+        discrepância fica registrada e o orçamento nasce esgotado
+        para as próximas chamadas. Repetir com o mesmo efetivo é
+        idempotente; com efetivo diferente, conflito.
+        """
+        ts = self._now(now)
+        lease_id = _nonempty(lease_id, field="lease_id")
+        actuals = {}
+        for name, value in (("rounds", actual_rounds),
+                            ("requests", actual_requests),
+                            ("tokens", actual_tokens)):
+            if value is not None:
+                actuals[name] = _nonnegative_int(
+                    value, field=f"actual_{name}")
+        with self._write():
+            return self._reconcile_locked(lease_id, actuals, ts)
+
+    def _reconcile_locked(self, lease_id: str,
+                          actuals: dict[str, int],
+                          ts: float) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT * FROM budget_reservations WHERE lease_id = ?",
+            (lease_id,),
+        ).fetchone()
+        if row is None:
+            raise GatewayError(
+                f"sem reserva de orçamento para a lease {lease_id!r}; "
+                "efetivo sem reserva não reconcilia"
+            )
+        reserved = {k: int(row[f"reserved_{k}"])
+                    for k in ("rounds", "requests", "tokens")}
+        actual = {k: actuals.get(k, reserved[k]) for k in reserved}
+        if row["reconciled_at"] is not None:
+            previous = {k: int(row[f"actual_{k}"]) for k in reserved}
+            if previous != actual:
+                raise GatewayError(
+                    f"lease {lease_id!r} já reconciliada com efetivo "
+                    f"{previous}; novo efetivo {actual} é conflito"
+                )
+            budget = self._to_budget(self._budget_row(row["task_id"]))
+            return {
+                "lease_id": lease_id, "task_id": row["task_id"],
+                "reserved": reserved, "actual": actual,
+                "discrepancy": json.loads(row["discrepancy"]),
+                "remaining": budget.remaining, "recorded": False,
+            }
+        budget_row = self._budget_row(row["task_id"])
+        if budget_row is None:
+            raise GatewayError(
+                f"tarefa {row['task_id']!r} sem orçamento; reserva órfã"
+            )
+        budget = self._to_budget(budget_row)
+        discrepancy = {}
+        new_used = {}
+        for key in reserved:
+            delta = actual[key] - reserved[key]
+            used = getattr(budget, f"used_{key}") + delta
+            if used < 0:
+                raise GatewayError(
+                    f"reconciliação deixaria used_{key} negativo "
+                    f"({used}); estado inconsistente, nada gravado"
+                )
+            new_used[key] = used
+            if delta != 0:
+                discrepancy[key] = delta
+            if used > getattr(budget, f"max_{key}"):
+                discrepancy[f"{key}_over_max"] = (
+                    used - getattr(budget, f"max_{key}"))
+        self._conn.execute(
+            "UPDATE task_budgets SET used_rounds = ?, used_requests = ?,"
+            " used_tokens = ?, updated_at = ? WHERE task_id = ?",
+            (new_used["rounds"], new_used["requests"],
+             new_used["tokens"], ts, row["task_id"]),
+        )
+        self._conn.execute(
+            "UPDATE budget_reservations SET actual_rounds = ?,"
+            " actual_requests = ?, actual_tokens = ?, discrepancy = ?,"
+            " reconciled_at = ? WHERE lease_id = ?",
+            (actual["rounds"], actual["requests"], actual["tokens"],
+             json.dumps(discrepancy, sort_keys=True), ts, lease_id),
+        )
+        # Contador do canal acompanha o efetivo, não só a reserva.
+        self._record_usage_locked(
+            row["channel_id"],
+            actual["requests"] - reserved["requests"],
+            actual["tokens"] - reserved["tokens"], ts)
+        budget = self._to_budget(self._budget_row(row["task_id"]))
+        self._task_event(
+            row["task_id"], "budget_reconciled", ts,
+            {"lease_id": lease_id, "reserved": reserved,
+             "actual": actual, "discrepancy": discrepancy,
+             "remaining": budget.remaining},
+        )
+        return {
+            "lease_id": lease_id, "task_id": row["task_id"],
+            "reserved": reserved, "actual": actual,
+            "discrepancy": discrepancy,
+            "remaining": budget.remaining, "recorded": True,
+        }

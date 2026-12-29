@@ -54,15 +54,19 @@ ainda não existe e exige o App porteiro — ver ADR 0002.
 
 O provider gateway (`orchestrator/providers.py`) decide qual canal
 (provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
-a chamada: estado persistido no store (schema v2), seleção por
+a chamada: estado persistido no store (schema v4), seleção por
 capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe
 half-open, `DEGRADED_AUTH` sem loop em CAPTCHA/login, degradação por
 latência, leases de concorrência com expiração e tetos por tarefa
-(rodadas/requests/tokens) atômicos. Famílias de modelo vêm da
-allowlist do núcleo (`orchestrator/families.py`): typo não cria
-família nova.
+(rodadas/requests/tokens) atômicos como reserva de pior caso,
+reconciliados ao consumo efetivo reportado pelo adaptador, com
+contadores RPM/TPM/RPD por canal. Famílias de modelo vêm da
+allowlist e do registro model→família do núcleo
+(`orchestrator/families.py`): typo não cria família nova e modelo
+não se declara de outra família. `record_outcome` exige a lease
+da chamada; `head_sha` é sempre SHA completo de 40 hex.
 
 ## Decisões
 
