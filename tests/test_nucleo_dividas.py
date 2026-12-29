@@ -26,6 +26,21 @@ def _mp_acquire(db, barrier, queue, index):
         queue.put((index, False, repr(exc)))
 
 
+def _mp_probe(db, barrier, queue, index):
+    try:
+        store = Store(db)
+        gateway = ProviderGateway(store)
+        barrier.wait(timeout=15)
+        try:
+            gateway.acquire_probe("gemini-api")
+            queue.put((index, True, None))
+        except GatewayError:
+            queue.put((index, False, None))
+        store.close()
+    except Exception as exc:  # noqa: BLE001
+        queue.put((index, False, repr(exc)))
+
+
 def _mp_lock(db, barrier, queue, index):
     try:
         store = Store(db)
@@ -239,22 +254,111 @@ class DividasTest(unittest.TestCase):
         finally:
             restored.close()
 
-    def test_migration_v3_adds_rate_columns(self):
+    def test_rate_delta_lands_at_reservation_time(self):
+        # REV-001: reconciliar tarde não injeta delta negativo na
+        # janela corrente (liberaria cota inexistente).
+        self._register(tpm_limit=100)
+        self.gateway.set_budget(
+            "t1", max_rounds=9, max_requests=99, max_tokens=9999)
+        selection = self.gateway.acquire(
+            "code", task_id="t1", cost_tokens=100)
+        self.gateway.release(selection.lease_id)
+        self.now += 3600  # janela de minuto da reserva já passou
+        self.gateway.reconcile_budget(
+            selection.lease_id, actual_tokens=0)
+        # Se o delta -100 caísse em now, caberiam 200 tokens agora.
+        selection = self.gateway.acquire(
+            "code", task_id="t1", cost_tokens=100)
+        self.assertTrue(selection.available)
+        self.gateway.release(selection.lease_id)
+        selection = self.gateway.acquire(
+            "code", task_id="t1", cost_tokens=1)
+        self.assertFalse(selection.available)
+
+    def test_model_namespace_cannot_spoof_family(self):
+        # REV-002: prefixo do último segmento não basta.
+        for bad in ("evil/claude-sonnet", "anthropic/gemini-flash",
+                    "a/b/claude", "/claude", "claude/"):
+            with self.subTest(model=bad):
+                with self.assertRaises(GatewayError):
+                    self._register("spoof", model=bad, family="anthropic")
+        channel = self._register(
+            "or-qwen", provider="openrouter", model="qwen/qwen3-27b",
+            family="qwen")
+        self.assertEqual(channel.family, "qwen")
+
+    def test_rate_next_available_is_exact(self):
+        self._register(rpm_limit=2)
+        self.gateway.set_budget(
+            "t1", max_rounds=9, max_requests=99, max_tokens=9999)
+        for advance in (0, 30):
+            self.now += advance
+            selection = self.gateway.acquire("code", task_id="t1")
+            self.gateway.release(selection.lease_id)
+        self.now += 10  # t=1040; uso em 1000 e 1030
+        selection = self.gateway.acquire("code", task_id="t1")
+        self.assertFalse(selection.available)
+        self.assertEqual(selection.next_available_at, 1060.0)
+
+    def test_multiprocess_probe_only_one_wins(self):
+        self._register()
+        selection = self.gateway.acquire("review")
+        self.gateway.record_outcome(
+            "gemini-api", "quota", lease_id=selection.lease_id,
+            retry_after_seconds=0)
         self.store.close()
-        conn = sqlite3.connect(self.db)
-        conn.execute(
-            "UPDATE schema_meta SET value = '3'"
-            " WHERE key = 'schema_version'")
+        results = self._run_mp(_mp_probe)
+        self.assertEqual([r[2] for r in results], [None] * 8)
+        self.assertEqual(sum(1 for r in results if r[1]), 1)
+        self.store = Store(self.db)
+        self.gateway = ProviderGateway(self.store)
+
+    def test_migration_from_real_v3_schema(self):
+        # REV-003: banco v3 de verdade (sem colunas de taxa, sem
+        # tabelas v4), com dados, migra preservando o conteúdo.
+        self.store.close()
+        db3 = Path(self.tmp.name) / "v3.sqlite3"
+        conn = sqlite3.connect(db3)
+        conn.executescript("""
+            CREATE TABLE schema_meta (key TEXT PRIMARY KEY,
+                value TEXT NOT NULL);
+            INSERT INTO schema_meta VALUES ('schema_version', '3');
+            CREATE TABLE tasks (id TEXT PRIMARY KEY, repo TEXT,
+                state TEXT NOT NULL, head_sha TEXT,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL);
+            INSERT INTO tasks VALUES
+                ('t1', NULL, 'PROPOSED', NULL, 1.0, 1.0);
+            CREATE TABLE provider_state (
+                channel_id TEXT PRIMARY KEY, provider TEXT NOT NULL,
+                model TEXT NOT NULL, channel TEXT NOT NULL,
+                family TEXT NOT NULL, status TEXT NOT NULL,
+                cooldown_until REAL,
+                capabilities TEXT NOT NULL DEFAULT '[]',
+                concurrency_limit INTEGER NOT NULL,
+                consecutive_latency_failures INTEGER NOT NULL DEFAULT 0,
+                last_error_kind TEXT, disabled_from_status TEXT,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL);
+            INSERT INTO provider_state VALUES
+                ('gemini-api', 'google', 'gemini', 'api', 'google',
+                 'HEALTHY', NULL, '["review"]', 1, 0, NULL, NULL,
+                 1.0, 1.0);
+        """)
         conn.commit()
         conn.close()
-        self.store = Store(self.db)
+        self.store = Store(db3)
         self.gateway = ProviderGateway(
             self.store, clock=lambda: self.now)
         self.assertEqual(self.store.schema_version, 4)
+        self.assertIsNotNone(self.store.get_task("t1"))
+        channel = self.gateway.get_channel("gemini-api")
+        self.assertIsNotNone(channel)
+        self.assertIsNone(channel.rpm_limit)
         self._register(rpm_limit=5)
         self.assertEqual(
             self.gateway.get_channel("gemini-api").rpm_limit, 5)
-
+        # Tabelas v4 existem e funcionam após a migração.
+        self.gateway.set_budget(
+            "t1", max_rounds=1, max_requests=1, max_tokens=10)
 
 if __name__ == "__main__":
     unittest.main()

@@ -77,14 +77,42 @@ MODEL_FAMILY_PREFIXES = (
 )
 
 
+# Namespace "autor/modelo" (OpenRouter/Groq) precisa ser do autor
+# da família: "evil/claude-x" não vira anthropic só pelo prefixo do
+# último segmento (REV-002 rodada 1 do PR #24).
+MODEL_NAMESPACE_FAMILIES = {
+    "anthropic": "anthropic",
+    "google": "google",
+    "openai": "openai",
+    "x-ai": "xai",
+    "xai": "xai",
+    "meta-llama": "meta",
+    "meta": "meta",
+    "mistralai": "mistral",
+    "mistral": "mistral",
+    "qwen": "qwen",
+    "deepseek": "deepseek",
+}
+
+
 def family_for_model(value: object) -> str | None:
     """Família conhecida do modelo ou ``None`` (desconhecido)."""
     if not isinstance(value, str) or not value.strip():
         return None
-    model = value.strip().casefold().rsplit("/", 1)[-1]
+    parts = value.strip().casefold().split("/")
+    if len(parts) > 2 or any(not part for part in parts):
+        return None
+    model = parts[-1]
+    namespace_family = (
+        MODEL_NAMESPACE_FAMILIES.get(parts[0]) if len(parts) == 2 else None
+    )
+    if len(parts) == 2 and namespace_family is None:
+        return None
     for prefix, family in MODEL_FAMILY_PREFIXES:
         rest = model[len(prefix):]
         if model.startswith(prefix) and (
                 not rest or rest[0] in "-._" or rest[0].isdigit()):
+            if namespace_family is not None and namespace_family != family:
+                return None
             return family
     return None

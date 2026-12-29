@@ -492,15 +492,25 @@ class ProviderGateway:
         for limit, window, column, cost in checks:
             if limit is None:
                 continue
-            used = self._conn.execute(
-                f"SELECT COALESCE(SUM({column}), 0) AS total,"
-                " MIN(created_at) AS oldest FROM provider_usage"
-                " WHERE channel_id = ? AND created_at > ?",
+            rows = self._conn.execute(
+                f"SELECT {column} AS amount, created_at"
+                " FROM provider_usage"
+                " WHERE channel_id = ? AND created_at > ?"
+                " ORDER BY created_at, id",
                 (row["channel_id"], ts - window),
-            ).fetchone()
-            if int(used["total"]) + cost > int(limit):
-                until = (float(used["oldest"]) + window
-                         if used["oldest"] is not None else ts + window)
+            ).fetchall()
+            total = sum(int(r["amount"]) for r in rows)
+            if total + cost > int(limit):
+                # Instante exato em que expira uso suficiente para
+                # caber o custo — não só o mais antigo (que pode não
+                # liberar o bastante e prometer cedo demais).
+                excess = total + cost - int(limit)
+                until = ts + window
+                for r in rows:
+                    excess -= int(r["amount"])
+                    if excess <= 0:
+                        until = float(r["created_at"]) + window
+                        break
                 blocked_until = (until if blocked_until is None
                                  else max(blocked_until, until))
         return blocked_until
@@ -732,6 +742,12 @@ class ProviderGateway:
                 )
         with self._write():
             self._cleanup_expired_leases_locked(ts)
+            # Uso mais velho que a maior janela (RPD 86400s) não
+            # influencia contador algum; podar evita crescimento
+            # sem limite da tabela operacional.
+            self._conn.execute(
+                "DELETE FROM provider_usage WHERE created_at <= ?",
+                (ts - 86400.0,))
             selection = self._selection(
                 capability, exclude, ts, for_review=for_review,
                 cost_requests=max(costs["requests"], 1),
@@ -1456,10 +1472,16 @@ class ProviderGateway:
              json.dumps(discrepancy, sort_keys=True), ts, lease_id),
         )
         # Contador do canal acompanha o efetivo, não só a reserva.
+        # O delta entra no instante da reserva (created_at), não no
+        # da reconciliação: a chamada consumiu cota quando foi feita.
+        # Delta tardio no relógio atual poluiria a janela corrente
+        # (negativo liberando cota que não existe, positivo contando
+        # duas vezes) — REV-001 rodada 1 do PR #24.
         self._record_usage_locked(
             row["channel_id"],
             actual["requests"] - reserved["requests"],
-            actual["tokens"] - reserved["tokens"], ts)
+            actual["tokens"] - reserved["tokens"],
+            float(row["created_at"]))
         budget = self._to_budget(self._budget_row(row["task_id"]))
         self._task_event(
             row["task_id"], "budget_reconciled", ts,
