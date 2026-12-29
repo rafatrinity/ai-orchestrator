@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69",
+  "head_sha": "8bda30c9b5cf36b1481b29354b6b853190e25520",
   "items": [
     {
       "id": "REV-001",
@@ -75,6 +75,57 @@
       "suggested_fix": "Instruções uma a uma em transação explícita",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69"
+    },
+    {
+      "id": "REV-008",
+      "severity": "IMPROVEMENT",
+      "category": "ci",
+      "location": ".github/workflows/ci.yml review-gate",
+      "description": "Diff só-review.json sem exigir SHA revisado ancestral do head",
+      "suggested_fix": "git merge-base --is-ancestor reviewed HEAD, fail-closed",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8bda30c9b5cf36b1481b29354b6b853190e25520"
+    },
+    {
+      "id": "REV-009",
+      "severity": "IMPROVEMENT",
+      "category": "validation",
+      "location": "orchestrator/review.py head_sha",
+      "description": "head_sha curto aceito gerava falso negativo contra SHA completo",
+      "suggested_fix": "Exigir 40 hex exatos no schema",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8bda30c9b5cf36b1481b29354b6b853190e25520"
+    },
+    {
+      "id": "REV-010",
+      "severity": "IMPROVEMENT",
+      "category": "store",
+      "location": "orchestrator/store.py acquire_lock",
+      "description": "ttl NaN/infinito aceito criava lock eterno ou inválido",
+      "suggested_fix": "math.isfinite e >0, StoreError",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8bda30c9b5cf36b1481b29354b6b853190e25520"
+    },
+    {
+      "id": "REV-011",
+      "severity": "IMPROVEMENT",
+      "category": "gate",
+      "location": "orchestrator/review_gate.py",
+      "description": "Checagem de diff usava DEFAULT fixo, ignorando --review customizado",
+      "suggested_fix": "Usar o caminho --review normalizado",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8bda30c9b5cf36b1481b29354b6b853190e25520"
+    },
+    {
+      "id": "REV-012",
+      "severity": "IMPROVEMENT",
+      "category": "gate",
+      "location": ".orchestrator/review.json",
+      "description": "Ressalva 5 da rodada 2: limitação conhecida até o GitHub App porteiro existir",
+      "suggested_fix": "Resolver com o App porteiro (issue #5)",
+      "disposition": "DEFERRED_TO_ISSUE",
+      "issue_number": 5,
+      "rationale": "Fora de escopo desta fatia; depende do App porteiro ainda não instalado"
     }
   ]
 }
