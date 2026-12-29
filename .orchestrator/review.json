@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82",
+  "head_sha": "6cb5d1985fb586702880c5aefd39ef036fead2de",
   "items": [
     {
       "id": "REV-001",
@@ -35,6 +35,16 @@
       "suggested_fix": "reconsultar PR/marker após exceção no POST antes de repetir ou desistir",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+    },
+    {
+      "id": "REV-004",
+      "severity": "BLOCKER",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py _redact",
+      "description": "redação de credenciais incompleta: só hsurr/Bearer/token GitHub conhecidos",
+      "suggested_fix": "_redact genérico: Authorization qualquer esquema, header-like (hifenizado/sensível/cookie), userinfo de URL, query/fragmento/form sensível; testes adversariais",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "6cb5d1985fb586702880c5aefd39ef036fead2de"
     }
   ]
 }
