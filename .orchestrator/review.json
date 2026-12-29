@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 4,
+  "round": 5,
   "docs_sync": "SYNCED",
-  "head_sha": "53658e258655289cee57d344d68e5455e18aac8f",
+  "head_sha": "df2a90bc32a544dc1e0c937a9aed271af38d23f2",
   "items": [
     {
       "id": "REV-001",
@@ -55,6 +55,16 @@
       "suggested_fix": "comentário de autor/review carrega base_sha/head_sha; base movida durante/depois do comment_once (exceção ambígua, hook pós-efeito, reconferência final pré-transição) apaga o comentário obsoleto por marker, notifica humano e não transiciona; falha ao apagar bloqueia com correção manual; testes autor/review/hook/delete-failure/cliente real",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "53658e258655289cee57d344d68e5455e18aac8f"
+    },
+    {
+      "id": "REV-006",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py _apply_review_checkpoint/inspect",
+      "description": "TOCTOU residual: base pode mover depois do último recheck pré-transição; READY_TO_MERGE sem vínculo de base lia como autorização de merge em branco",
+      "suggested_fix": "READY_TO_MERGE vinculado à base_sha avaliada (gate_base_sha/ready_base_sha no checkpoint e inspect, merge_authorization.authorized=false), recheck imediatamente antes da transição, consumo/merge exige revalidate_ready_to_merge() conferindo estado+gate no head+base atual==vinculada; teste base move após recheck/transição não autoriza merge; invariante documentada",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "df2a90bc32a544dc1e0c937a9aed271af38d23f2"
     }
   ]
 }
