@@ -17,9 +17,11 @@ Idempotência externa (contrato da espinha, issue #16):
 - ``ensure_pr``: consulta PR aberto head+base antes de criar; em
   422/corrida/erro transitório reconsulta antes de repetir — retry
   nunca duplica PR.
-- ``comment_once``: marker HTML embutido; pagina comentários e só
-  posta se o marker não existe; erro transitório no POST reconsulta
-  o marker antes de repetir.
+- ``comment_once``: marker HTML embutido; check+POST serializados
+  por lock (thread + arquivo, mesmo host) e duplicatas de corrida
+  externa reconciliadas mantendo o comentário mais antigo (extras
+  apagados); erro transitório/ambíguo no POST reconsulta o marker
+  antes de repetir.
 - ``checks``: check-runs paginados no SHA exato, conclusão mais
   recente por nome (rerun manda); rodando vira o status
   (``queued``/``in_progress``), nunca verde presumido. Legacy commit
@@ -27,7 +29,11 @@ Idempotência externa (contrato da espinha, issue #16):
 
 Retry: GET e efeitos idempotentes repetem em 429/5xx/transporte com
 backoff (``Retry-After`` respeitado com teto), sempre reconsultando
-o efeito antes de repetir POST. 4xx não transitório falha fechado.
+o efeito antes de repetir POST — inclusive quando o POST levanta
+exceção de transporte (efeito ambíguo: pode ter pousado). 4xx não
+transitório falha fechado. Exceções nunca encadeiam a causa original
+(``from None``) nem carregam mensagem do transporte: a causa pode
+conter header/credencial e vazaria em traceback/log.
 
 Sem merge: este cliente não expõe merge/aprovação — o fim da missão
 segue ``READY_TO_MERGE`` com autorização humana até o App (#5).
@@ -35,10 +41,15 @@ segue ``READY_TO_MERGE`` com autorização humana até o App (#5).
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -55,6 +66,13 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 _MISSION_BRANCH = re.compile(r"mission/[A-Za-z0-9][A-Za-z0-9._-]*")
 _MARKER = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 _RETRYABLE = frozenset({408, 429, 500, 502, 503, 504})
+_SECRET = re.compile(
+    r"(?:hsurr:\S+|Bearer\s+\S+|gh[pousr]_[A-Za-z0-9_]+|"
+    r"github_pat_[A-Za-z0-9_]+)")
+
+
+def _redact(text: str) -> str:
+    return _SECRET.sub("[redacted]", text)
 
 # transport(method, path, body) -> (status, payload, headers)
 Transport = Callable[[str, str, dict[str, Any] | None],
@@ -74,9 +92,9 @@ def _surrogate_transport(method: str, path: str,
     try:
         from dynamic_credentials import (add_surrogate_to_request,
                                          read_json_response)
-    except ImportError as exc:
+    except ImportError:
         raise GitHubError(
-            "cofre dynamic_credentials indisponível") from exc
+            "cofre dynamic_credentials indisponível") from None
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):  # noqa: ANN002
@@ -96,7 +114,7 @@ def _surrogate_transport(method: str, path: str,
     except Exception as exc:  # cofre fora: sem detalhe de credencial
         raise GitHubError(
             f"surrogate do cofre indisponível: {type(exc).__name__}"
-        ) from exc
+        ) from None
     opener = urllib.request.build_opener(NoRedirect())
     try:
         with opener.open(request, timeout=60) as response:
@@ -111,9 +129,10 @@ def _surrogate_transport(method: str, path: str,
             payload = None
         return exc.code, payload, dict(exc.headers.items())
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        # Só o tipo: a mensagem pode carregar URL/header.
+        # Só o tipo, sem encadear: mensagem/causa podem carregar
+        # URL/header/credencial e vazariam no traceback.
         raise GitHubError(
-            f"transporte GitHub falhou: {type(exc).__name__}") from exc
+            f"transporte GitHub falhou: {type(exc).__name__}") from None
 
 
 def _remote_repo(url: str) -> str | None:
@@ -153,7 +172,7 @@ class GitHubRealClient:
     def _message(payload: Any) -> str:
         if isinstance(payload, dict) and isinstance(
                 payload.get("message"), str):
-            return payload["message"][:200]
+            return _redact(payload["message"])[:200]
         return "sem mensagem"
 
     def _delay(self, attempt: int, headers: dict[str, str]) -> float:
@@ -175,22 +194,25 @@ class GitHubRealClient:
         se o primeiro tivesse pousado e a resposta se perdido.
         """
         attempts = self.max_attempts if retry else 1
-        last: Exception | None = None
         for attempt in range(attempts):
             try:
                 status, payload, headers = self._transport(
                     method, path, body)
             except GitHubError as exc:
-                last = exc
+                # Nunca re-levantar a exceção do transporte nem
+                # encadeá-la: mensagem/causa podem carregar
+                # header/credencial. Só o tipo atravessa.
                 if attempt + 1 < attempts:
                     self._sleeper(self._delay(attempt, {}))
                     continue
-                raise
+                raise GitHubError(
+                    "transporte GitHub falhou: "
+                    f"{type(exc).__name__}") from None
             if status in _RETRYABLE and attempt + 1 < attempts:
                 self._sleeper(self._delay(attempt, headers))
                 continue
             return status, payload
-        raise GitHubError(f"GitHub inacessível: {last}")  # pragma: no cover
+        raise GitHubError("GitHub inacessível")  # pragma: no cover
 
     def _get(self, path: str) -> tuple[int, Any]:
         return self._request("GET", path)
@@ -259,7 +281,9 @@ class GitHubRealClient:
             # stderr do git pode citar URL; só a última linha, truncada.
             tail = (proc.stderr or proc.stdout).strip().splitlines()
             raise GitHubError(
-                f"push {branch} falhou: {(tail[-1] if tail else '')[:200]}")
+                "push {} falhou: {}".format(
+                    branch,
+                    _redact(tail[-1] if tail else "")[:200]))
 
     def ensure_branch(self, repo: str, branch: str,
                       head_sha: str | None = None) -> str:
@@ -277,13 +301,16 @@ class GitHubRealClient:
                 return branch
             try:
                 self._pusher(repo, branch, head_sha, remote)
-            except GitHubError:
+            except GitHubError as exc:
                 # Efeito pode ter pousado e a resposta se perdido:
-                # reconsulta antes de repetir ou desistir.
+                # reconsulta antes de repetir ou desistir. A exceção
+                # do pusher não atravessa (pode citar URL/credencial).
                 if self._remote_branch_sha(repo, branch) == head_sha:
                     return branch
                 if attempt + 1 >= self.max_attempts:
-                    raise
+                    raise GitHubError(
+                        f"push {branch} falhou: "
+                        f"{type(exc).__name__}") from None
                 self._sleeper(self._delay(attempt, {}))
                 continue
             if self._remote_branch_sha(repo, branch) == head_sha:
@@ -333,14 +360,28 @@ class GitHubRealClient:
         if not base or "/" in base or branch == base:
             raise GitHubError(f"base inválida: {base!r}")
         last_status, last_payload = 0, None
+        last_transport: str | None = None
         for attempt in range(self.max_attempts):
             existing = self._find_pr(repo, branch, base)
             if existing is not None:
                 return existing
-            status, payload = self._request(
-                "POST", f"/repos/{repo}/pulls",
-                {"title": title, "body": body, "head": branch,
-                 "base": base}, retry=False)
+            try:
+                status, payload = self._request(
+                    "POST", f"/repos/{repo}/pulls",
+                    {"title": title, "body": body, "head": branch,
+                     "base": base}, retry=False)
+            except GitHubError as exc:
+                # POST ambíguo: exceção de transporte não diz se o
+                # PR pousou. Reconsulta antes de repetir/desistir —
+                # repetir às cegas duplicaria, desistir perderia.
+                last_transport = type(exc).__name__
+                existing = self._find_pr(repo, branch, base)
+                if existing is not None:
+                    return existing
+                if attempt + 1 < self.max_attempts:
+                    self._sleeper(self._delay(attempt, {}))
+                    continue
+                break
             if status == 201 and isinstance(payload, dict):
                 return self._pr_dict(payload, branch, base)
             last_status, last_payload = status, payload
@@ -354,6 +395,10 @@ class GitHubRealClient:
         existing = self._find_pr(repo, branch, base)
         if existing is not None:
             return existing
+        if last_status == 0 and last_transport is not None:
+            raise GitHubError(
+                f"abrir PR {branch}->{base}: transporte falhou "
+                f"({last_transport}) sem efeito confirmado") from None
         raise GitHubError(
             f"abrir PR {branch}->{base}: GitHub HTTP {last_status} "
             f"({self._message(last_payload)})")
@@ -366,8 +411,48 @@ class GitHubRealClient:
             raise GitHubError(f"marker inválido: {marker!r}")
         return f"<!-- ai-orchestrator:{marker} -->"
 
-    def _has_marker(self, repo: str, number: int, marker: str) -> bool:
+    # Lock por (repo, número, marker): thread + arquivo (mesmo
+    # host). Sem ele, dois chamadores concorrentes veem "sem
+    # marker" e postam duplicado — check-then-post não é atômico
+    # na API. Corrida de outro host não tem CAS no GitHub: a
+    # reconciliação pós-POST apaga duplicatas mantendo a mais
+    # antiga.
+    _comment_locks: dict[str, threading.Lock] = {}
+    _comment_locks_guard = threading.Lock()
+
+    @classmethod
+    @contextlib.contextmanager
+    def _comment_lock(cls, repo: str, number: int, marker: str):
+        key = hashlib.sha256(
+            f"{repo}#{number}:{marker}".encode()).hexdigest()
+        with cls._comment_locks_guard:
+            lock = cls._comment_locks.setdefault(key, threading.Lock())
+        with lock:
+            handle = None
+            try:
+                try:
+                    import fcntl
+                except ImportError:  # pragma: no cover - não-POSIX
+                    fcntl = None
+                if fcntl is not None:
+                    directory = Path(tempfile.gettempdir()) / \
+                        "ai-orchestrator-comment-locks"
+                    directory.mkdir(parents=True, exist_ok=True)
+                    handle = open(directory / f"{key}.lock", "a+")
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                yield
+            except OSError as exc:
+                raise GitHubError(
+                    "lock de comentário indisponível: "
+                    f"{type(exc).__name__}") from None
+            finally:
+                if handle is not None:
+                    handle.close()  # fechar libera o flock
+
+    def _find_marker_ids(self, repo: str, number: int,
+                         marker: str) -> list[int]:
         needle = self._marker_text(marker)
+        found: list[int] = []
         for page in range(1, 101):
             status, payload = self._get(
                 f"/repos/{repo}/issues/{number}/comments"
@@ -375,36 +460,81 @@ class GitHubRealClient:
             self._expect(status, payload, 200, "consultar comentários")
             if not isinstance(payload, list):
                 raise GitHubError("resposta inesperada nos comentários")
-            if any(isinstance(c, dict) and needle in (c.get("body") or "")
-                   for c in payload):
-                return True
+            for comment in payload:
+                if isinstance(comment, dict) and \
+                        needle in (comment.get("body") or ""):
+                    cid = comment.get("id")
+                    if isinstance(cid, bool) or \
+                            not isinstance(cid, int) or cid < 1:
+                        raise GitHubError(
+                            "comentário com marker sem id válido; "
+                            "fail-closed")
+                    found.append(cid)
             if len(payload) < 100:
-                return False
+                return sorted(found)
         raise GitHubError("comentários excedem 100 páginas; fail-closed")
+
+    def _reconcile_marker(self, repo: str, number: int,
+                          marker: str) -> list[int]:
+        """Mantém o comentário mais antigo do marker; apaga extras."""
+        ids = self._find_marker_ids(repo, number, marker)
+        for extra in ids[1:]:
+            status, payload = self._request(
+                "DELETE", f"/repos/{repo}/issues/comments/{extra}")
+            if status not in (204, 404):
+                raise GitHubError(
+                    f"apagar comentário duplicado {extra}: GitHub "
+                    f"HTTP {status} ({self._message(payload)})")
+        return ids[:1]
 
     def comment_once(self, repo: str, number: int, marker: str,
                      body: str) -> bool:
         self._check_repo(repo)
         needle = self._marker_text(marker)
-        last_status, last_payload = 0, None
-        for attempt in range(self.max_attempts):
-            if self._has_marker(repo, number, marker):
+        with self._comment_lock(repo, number, marker):
+            last_status, last_payload = 0, None
+            last_transport: str | None = None
+            for attempt in range(self.max_attempts):
+                if self._reconcile_marker(repo, number, marker):
+                    return False
+                try:
+                    status, payload = self._request(
+                        "POST",
+                        f"/repos/{repo}/issues/{number}/comments",
+                        {"body": f"{needle}\n{body}"}, retry=False)
+                except GitHubError as exc:
+                    # POST ambíguo: pode ter pousado. Reconsulta o
+                    # marker antes de repetir ou desistir.
+                    last_transport = type(exc).__name__
+                    if self._reconcile_marker(repo, number, marker):
+                        return False
+                    if attempt + 1 < self.max_attempts:
+                        self._sleeper(self._delay(attempt, {}))
+                        continue
+                    break
+                if status == 201:
+                    own = payload.get("id") \
+                        if isinstance(payload, dict) else None
+                    kept = self._reconcile_marker(repo, number, marker)
+                    # Se corrida externa postou antes, o nosso é o
+                    # duplicado apagado: não fomos nós.
+                    return not kept or not isinstance(own, int) \
+                        or own == kept[0]
+                last_status, last_payload = status, payload
+                if status not in _RETRYABLE:
+                    break
+                if attempt + 1 < self.max_attempts:
+                    self._sleeper(self._delay(attempt, {}))
+            if self._reconcile_marker(repo, number, marker):
                 return False
-            status, payload = self._request(
-                "POST", f"/repos/{repo}/issues/{number}/comments",
-                {"body": f"{needle}\n{body}"}, retry=False)
-            if status == 201:
-                return True
-            last_status, last_payload = status, payload
-            if status not in _RETRYABLE:
-                break
-            if attempt + 1 < self.max_attempts:
-                self._sleeper(self._delay(attempt, {}))
-        if self._has_marker(repo, number, marker):
-            return False
-        raise GitHubError(
-            f"comentar {repo}#{number}: GitHub HTTP {last_status} "
-            f"({self._message(last_payload)})")
+            if last_status == 0 and last_transport is not None:
+                raise GitHubError(
+                    f"comentar {repo}#{number}: transporte falhou "
+                    f"({last_transport}) sem efeito confirmado"
+                ) from None
+            raise GitHubError(
+                f"comentar {repo}#{number}: GitHub HTTP {last_status} "
+                f"({self._message(last_payload)})")
 
     # -- checks ------------------------------------------------------------
 

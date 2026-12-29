@@ -138,8 +138,11 @@ redirect recusado) + push git SSH da branch `mission/<task>` a
 partir do checkout local (origin conferido contra o repo do
 perfil, commit do autor precisa existir localmente). PR aberto
 head+base e comentário por marker HTML são consultados antes de
-criar e reconsultados após 422/resposta perdida — retry em
-429/5xx (`Retry-After` com teto) nunca duplica PR/comentário.
+criar e reconsultados após 422/resposta perdida/exceção ambígua
+no POST — retry em 429/5xx (`Retry-After` com teto) nunca duplica
+PR/comentário; comentário concorrente é serializado por lock e
+duplicata externa é reconciliada (fica o mais antigo). Exceções
+não encadeiam a causa do transporte (sem vazar credencial).
 Checks são check-runs reais paginados no SHA exato (conclusão
 mais recente; rodando é status, nunca verde presumido). Sem
 merge/aprovação no cliente: a missão para em `READY_TO_MERGE`.

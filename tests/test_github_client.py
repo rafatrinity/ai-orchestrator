@@ -7,6 +7,8 @@ resposta se perde) — retry tem de reconsultar, nunca duplicar.
 
 import subprocess
 import tempfile
+import threading
+import traceback
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -27,6 +29,9 @@ class MockGitHub:
         self.branches = {}          # branch -> sha
         self.prs = []               # dicts estilo API
         self.comments = {}          # number -> [body]
+        self.comment_ids = {}       # number -> [id] (paralelo)
+        self.next_comment_id = 1000
+        self._lock = threading.Lock()
         self.check_runs = []
         self.calls = []
         self.failures = []          # (method, trecho, status, pousa_efeito)
@@ -35,7 +40,19 @@ class MockGitHub:
     def fail_next(self, method, trecho, status, *, pousa=False):
         self.failures.append([method, trecho, status, pousa])
 
+    def _ids(self, number):
+        bodies = self.comments.setdefault(number, [])
+        ids = self.comment_ids.setdefault(number, [])
+        while len(ids) < len(bodies):
+            self.next_comment_id += 1
+            ids.append(self.next_comment_id)
+        return ids
+
     def __call__(self, method, path, body):
+        with self._lock:
+            return self._call_locked(method, path, body)
+
+    def _call_locked(self, method, path, body):
         self.calls.append((method, path, body))
         for failure in list(self.failures):
             if failure[0] == method and failure[1] in path:
@@ -79,16 +96,27 @@ class MockGitHub:
                   "base": {"ref": body["base"]}}
             self.prs.append(pr)
             return 201, pr, {}
+        if method == "DELETE" and "/issues/comments/" in route:
+            cid = int(route.rsplit("/", 1)[1])
+            for number, ids in list(self.comment_ids.items()):
+                self._ids(number)
+                if cid in ids:
+                    index = ids.index(cid)
+                    del ids[index]
+                    del self.comments[number][index]
+                    return 204, None, {}
+            return 404, {"message": "Not Found"}, {}
         if "/comments" in route:
             number = int(route.split("/issues/", 1)[1].split("/", 1)[0])
             if method == "GET":
                 page = int(query.get("page", ["1"])[0])
                 bodies = self.comments.get(number, [])
-                chunk = bodies[(page - 1) * 100:page * 100]
-                return 200, [{"body": b} for b in chunk], {}
+                ids = self._ids(number)
+                chunk = list(zip(ids, bodies))[(page - 1) * 100:page * 100]
+                return 200, [{"id": i, "body": b} for i, b in chunk], {}
             if method == "POST":
                 self.comments.setdefault(number, []).append(body["body"])
-                return 201, {"id": len(self.comments[number])}, {}
+                return 201, {"id": self._ids(number)[-1]}, {}
         if method == "GET" and route.endswith("/check-runs"):
             page = int(query.get("page", ["1"])[0])
             chunk = self.check_runs[(page - 1) * 100:page * 100]
@@ -207,6 +235,137 @@ class GitHubClientTest(unittest.TestCase):
         self.assertEqual(len(marcadas), 1)
         with self.assertRaises(GitHubError):
             self.client.comment_once(REPO, 101, "marker com espaço", "x")
+
+    def test_comment_once_concurrent_threads_single_post(self):
+        # Barreira: o 1º POST fica em voo enquanto o 2º chamador
+        # entra; sem lock ele veria "sem marker" e duplicaria.
+        entered_post = threading.Event()
+        second_started = threading.Event()
+        release = threading.Event()
+
+        def transport(method, path, body):
+            if method == "POST" and "/comments" in path:
+                entered_post.set()
+                release.wait(timeout=10)
+            return self.api(method, path, body)
+
+        clients = [GitHubRealClient(transport=transport,
+                                    pusher=lambda *a: None,
+                                    sleeper=lambda _: None)
+                   for _ in range(2)]
+        results, errors = [], []
+
+        def call(client, started=None):
+            if started is not None:
+                started.set()
+            try:
+                results.append(client.comment_once(
+                    REPO, 101, "mission:m1:author:1", "autor"))
+            except Exception as exc:  # noqa: BLE001 - registrado
+                errors.append(exc)
+
+        first = threading.Thread(target=call, args=(clients[0],))
+        second = threading.Thread(
+            target=call, args=(clients[1], second_started))
+        first.start()
+        self.assertTrue(entered_post.wait(timeout=10))
+        second.start()
+        self.assertTrue(second_started.wait(timeout=10))
+        release.set()
+        first.join(timeout=10)
+        second.join(timeout=10)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results), [False, True])
+        marcadas = [b for b in self.api.comments[101]
+                    if "ai-orchestrator:mission:m1:author:1" in b]
+        self.assertEqual(len(marcadas), 1)
+
+    def test_comment_once_reconciles_external_duplicates(self):
+        # Corrida de outro host já duplicou: mantém o mais antigo.
+        marker = "<!-- ai-orchestrator:mission:m1:review:1 -->"
+        self.api.comments[101] = [f"{marker}\nprimeiro",
+                                  f"{marker}\nduplicado"]
+        self.assertFalse(self.client.comment_once(
+            REPO, 101, "mission:m1:review:1", "review"))
+        self.assertEqual(self.api.comments[101],
+                         [f"{marker}\nprimeiro"])
+
+    def test_post_ambiguous_exception_reconciles_pr_and_comment(self):
+        # POST pousa e o transporte levanta: reconsulta, não duplica
+        # nem desiste.
+        self.api.branches["mission/m1"] = HEAD
+        state = {"pr": False, "comment": False}
+
+        def transport(method, path, body):
+            result = self.api(method, path, body)
+            if method == "POST" and path.endswith("/pulls") \
+                    and not state["pr"]:
+                state["pr"] = True
+                raise GitHubError("resposta perdida")
+            if method == "POST" and "/comments" in path \
+                    and not state["comment"]:
+                state["comment"] = True
+                raise GitHubError("resposta perdida")
+            return result
+
+        client = GitHubRealClient(transport=transport,
+                                  pusher=lambda *a: None,
+                                  sleeper=lambda _: None)
+        pr = client.ensure_pr(REPO, "mission/m1", "main", "t", "b")
+        self.assertEqual(len(self.api.prs), 1)
+        self.assertEqual(pr["number"], self.api.prs[0]["number"])
+        self.assertFalse(client.comment_once(
+            REPO, 101, "mission:m1:author:1", "autor"))
+        marcadas = [b for b in self.api.comments[101]
+                    if "ai-orchestrator:mission:m1:author:1" in b]
+        self.assertEqual(len(marcadas), 1)
+
+    def test_post_ambiguous_exception_without_effect_retries(self):
+        attempts = {"pr": 0, "comment": 0}
+
+        def transport(method, path, body):
+            if method == "POST" and path.endswith("/pulls"):
+                attempts["pr"] += 1
+                if attempts["pr"] == 1:
+                    raise GitHubError("caiu antes de pousar")
+            if method == "POST" and "/comments" in path:
+                attempts["comment"] += 1
+                if attempts["comment"] == 1:
+                    raise GitHubError("caiu antes de pousar")
+            return self.api(method, path, body)
+
+        self.api.branches["mission/m1"] = HEAD
+        client = GitHubRealClient(transport=transport,
+                                  pusher=lambda *a: None,
+                                  sleeper=lambda _: None)
+        self.assertEqual(
+            client.ensure_pr(REPO, "mission/m1", "main", "t", "b")
+            ["number"], self.api.prs[0]["number"])
+        self.assertTrue(client.comment_once(
+            REPO, 101, "mission:m1:author:1", "autor"))
+        self.assertEqual(attempts, {"pr": 2, "comment": 2})
+        self.assertEqual(len(self.api.prs), 1)
+
+    def test_transport_exception_never_chains_or_leaks_token(self):
+        secret = "hsurr:custom.github-api:SEGREDO"
+
+        def transport(method, path, body):
+            raise GitHubError(f"Authorization: Bearer {secret}") \
+                from RuntimeError(secret)
+
+        client = GitHubRealClient(transport=transport,
+                                  pusher=lambda *a: None,
+                                  sleeper=lambda _: None)
+        with self.assertRaises(GitHubError) as ctx:
+            client.get_issue(REPO, 16)
+        exc = ctx.exception
+        self.assertIsNone(exc.__cause__)
+        # from None suprime o contexto no traceback renderizado.
+        self.assertTrue(exc.__suppress_context__)
+        rendered = "".join(traceback.format_exception(exc))
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn("SEGREDO", str(exc))
 
     def test_checks_latest_rerun_and_running_status(self):
         self.api.check_runs = [

@@ -230,9 +230,15 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     no head exato é no-op, divergente atualiza com
     `--force-with-lease` ancorado no SHA observado. PR/comentário
     são idempotentes por reconsulta (PR aberto head+base, marker
-    HTML paginado): 422/corrida/resposta perdida reconsultam o
-    efeito antes de repetir POST — retry (429/5xx, `Retry-After`
-    com teto) nunca duplica. Checks são check-runs paginados no
+    HTML paginado): 422/corrida/resposta perdida — inclusive
+    exceção de transporte no POST (efeito ambíguo) — reconsultam o
+    efeito antes de repetir POST; retry (429/5xx, `Retry-After`
+    com teto) nunca duplica. `comment_once` serializa check+POST
+    por lock thread+arquivo (mesmo host) e reconcilia duplicata
+    de corrida externa mantendo o comentário mais antigo.
+    Exceção do transporte/pusher nunca atravessa nem encadeia
+    (`from None`, só o tipo; mensagem de erro com segredo é
+    redigida) — causa pode carregar header/credencial. Checks são check-runs paginados no
     SHA exato, conclusão mais recente por nome, rodando é status
     (nunca verde presumido). O cliente **não expõe merge/
     aprovação**: CLI `--github` (implica autor Gemini real,
