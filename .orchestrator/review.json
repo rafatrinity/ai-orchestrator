@@ -1,90 +1,19 @@
 {
-  "verdict": "APPROVED",
+  "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 4,
+  "round": 1,
   "docs_sync": "SYNCED",
-  "head_sha": "6aa750d3a3fba3e8b44a45954eb9e214123d341c",
+  "head_sha": "93fc56910726fd960c6547a2abdbd51cbc07b03d",
   "items": [
     {
       "id": "REV-001",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "tests/test_distribution.py",
-      "description": "Nit original: teste anti pip-install solto no ci.yml era assertNotIn de string exata; outra forma solta passava",
-      "suggested_fix": "Regex sobre todo pip install do ci.yml exigindo alvo local . ou .[dev]",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
-    },
-    {
-      "id": "REV-002",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "orchestrator/profile.py",
-      "description": "Nit original: prog fixo orchestrator.profile fazia usage do entrypoint mostrar nome errado",
-      "suggested_fix": "Remover prog fixo; usage reflete a invocação (entrypoint ou -m)",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
-    },
-    {
-      "id": "REV-003",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "scripts/test-clean-install.sh",
-      "description": "Nit original: clean-install usava python3 fixo, ignorando o interpretador pinado do CI",
-      "suggested_fix": "PYTHON env no script (padrao python3) e CI passando PYTHON=python do setup-python",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
-    },
-    {
-      "id": "REV-004",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "pyproject.toml",
-      "description": "Adjacente: versão duplicada pyproject/__version__ podia divergir",
-      "suggested_fix": "Versão dinâmica de fonte única orchestrator.__version__",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
-    },
-    {
-      "id": "REV-005",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "scripts/test-clean-install.sh",
-      "description": "Adjacente: clean install não assertava saída do entrypoint nem versão instalada",
-      "suggested_fix": "grep usage + importlib.metadata == __version__",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
-    },
-    {
-      "id": "REV-006",
-      "severity": "NIT",
-      "category": "distribution",
-      "location": "tests/test_distribution.py",
-      "description": "Adjacente: teste de versão não travava fonte única",
-      "suggested_fix": "Assert dynamic version attr e formato semver",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
-    },
-    {
-      "id": "REV-007",
       "severity": "IMPROVEMENT",
-      "category": "license",
-      "location": "LICENSE",
-      "description": "LICENSE GPL-3.0 decidida por Rafael em 2026-12-29; texto oficial, pyproject GPL-3.0-only, README/AGENTS/testes sincronizados",
-      "suggested_fix": "Adicionar LICENSE oficial e declarar no pyproject/docs",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "141496f7d1f21aac465c2e276461dc43f7d56940"
-    },
-    {
-      "id": "REV-008",
-      "severity": "IMPROVEMENT",
-      "category": "process",
-      "location": "orchestrator/review.py",
-      "description": "Teto de rodadas 3->5 por decisão de Rafael 2026-12-29: nits+LICENSE tardia estouraram sem impasse; escalação continua",
-      "suggested_fix": "MAX_REVIEW_ROUNDS=5, perfil limitado pelo teto, ADR 0002 §8, testes round 4/5 ok e 6 rejeita",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "6aa750d3a3fba3e8b44a45954eb9e214123d341c"
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "Revisão cruzada rodada 1 pendente do walking skeleton fake",
+      "suggested_fix": "Revisor de família distinta avaliar loop/idempotência/recuperação",
+      "disposition": "PENDING"
     }
   ]
 }
