@@ -533,6 +533,7 @@ class ProviderGateway:
     def _candidates(
         self, capability: str, exclude_family: str | None, ts: float,
         *, cost_requests: int = 1, cost_tokens: int = 0,
+        exclude_channel_ids: frozenset[str] = frozenset(),
     ) -> tuple[list[ProviderChannel], float | None, bool, bool]:
         """(selecionáveis, próximo instante, há família distinta, probe devido).
 
@@ -569,6 +570,8 @@ class ProviderGateway:
             if capability not in caps:
                 continue
             if exclude_family is not None and family == exclude_family:
+                continue
+            if row["channel_id"] in exclude_channel_ids:
                 continue
             has_distinct_family = True
             channel = self._to_channel(row, ts)
@@ -613,11 +616,13 @@ class ProviderGateway:
         for_review: bool,
         cost_requests: int = 1,
         cost_tokens: int = 0,
+        exclude_channel_ids: frozenset[str] = frozenset(),
     ) -> Selection:
         selectable, next_available, has_distinct, probe_due = (
             self._candidates(capability, exclude_family, ts,
                              cost_requests=cost_requests,
-                             cost_tokens=cost_tokens)
+                             cost_tokens=cost_tokens,
+                             exclude_channel_ids=exclude_channel_ids)
         )
         if selectable:
             return Selection(selectable[0], "canal disponível")
@@ -692,6 +697,7 @@ class ProviderGateway:
         capability: str,
         *,
         exclude_family: str | None = None,
+        exclude_channel_ids: frozenset[str] | set[str] | None = None,
         for_review: bool = False,
         author_family: str | None = None,
         task_id: str | None = None,
@@ -760,6 +766,9 @@ class ProviderGateway:
                 capability, exclude, ts, for_review=for_review,
                 cost_requests=max(costs["requests"], 1),
                 cost_tokens=costs["tokens"],
+                exclude_channel_ids=frozenset(
+                    _nonempty(c, field="exclude_channel_ids")
+                    for c in (exclude_channel_ids or ())),
             )
             if not selection.available:
                 return selection

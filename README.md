@@ -75,9 +75,12 @@ da chamada; `head_sha` é sempre SHA completo de 40 hex.
 issue → autor (gateway) → branch/PR idempotentes → CI no head →
 revisor de família distinta → review estruturado → gate, terminando
 em `READY_TO_MERGE` **sem merge** (merge segue exigindo autorização
-humana). Estado da missão persiste no store (schema v5); retomar
-após interrupção não duplica PR/comentário (chaves determinísticas
-de branch/marker + `run_id` por passo). Custo por missão (rodadas,
+humana). Estado da missão persiste no store (schema v5);
+checkpoints de autor (antes dos efeitos externos) e de review
+(atômico com gate+rodada) fazem retomar após interrupção sem
+rechamar adaptador, recobrar orçamento ou duplicar PR/comentário.
+CI é reconsultado no head antes do revisor e do gate; rodada de
+review só conta quando o review conclui. Custo por missão (rodadas,
 requests, tokens, tempo manual/decorrido) sai no `inspect`.
 `WAITING_REVIEWER`, cooldown com reroteamento, `WAITING_AUTH` e
 teto de orçamento são representados. Nesta fatia só o adaptador

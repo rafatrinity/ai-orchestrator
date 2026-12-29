@@ -97,8 +97,10 @@ class FakeGitHubClient:
         self.calls["ensure_pr"] += 1
         key = (repo, branch)
         if key not in self.prs:
-            number = 1000 + int(hashlib.sha256(
-                f"{repo}:{branch}".encode()).hexdigest()[:6], 16) % 9000
+            # Sequencial a partir do maior existente: hash truncado
+            # colidia entre branches (REV-010 rodada 1).
+            number = max([1000] + [pr["number"]
+                                    for pr in self.prs.values()]) + 1
             self.prs[key] = {"number": number, "branch": branch,
                              "base": base, "title": title, "body": body,
                              "state": "open"}
@@ -221,6 +223,8 @@ class MissionRunner:
             "next_available_at": None, "notify_human": False,
             "manual_seconds": manual_seconds, "started_at": now,
             "steps": 0, "retryable": False,
+            "pending_author": None, "pending_review": None,
+            "failed_channels": {},
         }
         self.store.save_mission(task_id, repo, issue_number, data, now=now)
         return self.inspect(task_id)
@@ -239,10 +243,13 @@ class MissionRunner:
             "manual_seconds": data.get("manual_seconds", 0.0),
             "elapsed_seconds": max(0.0, self.clock() - data["started_at"]),
         }
+        # head_sha tem fonte única: a tarefa no store. O head do
+        # checkpoint do autor vive em pending_author até a transição
+        # CI_PENDING registrá-lo; data["head_sha"] é só espelho.
         return {"task_id": task_id, "repo": mission["repo"],
                 "issue_number": mission["issue_number"],
-                "state": task["state"], "head_sha": task["head_sha"],
-                **data, "cost": cost,
+                **data, "state": task["state"],
+                "head_sha": task["head_sha"], "cost": cost,
                 "events": self.store.events(task_id)}
 
     # -- loop ----------------------------------------------------------
@@ -289,12 +296,13 @@ class MissionRunner:
     def step(self, task_id: str) -> dict[str, Any]:
         info = self.inspect(task_id)
         state = TaskState(info["state"])
-        data = {k: info[k] for k in (
+        data = {k: info.get(k) for k in (
             "branch", "pr_number", "author_family", "author_channel",
             "reviewer_family", "reviewer_channel", "round", "head_sha",
             "review", "gate_reasons", "blocked_reason",
             "next_available_at", "notify_human", "manual_seconds",
-            "started_at", "steps", "retryable")}
+            "started_at", "steps", "retryable",
+            "pending_author", "pending_review", "failed_channels")}
         data["blocked_reason"] = None
         handler = {
             TaskState.PROPOSED: lambda: self._advance(task_id, data, TaskState.CONSENSUS),
@@ -302,7 +310,7 @@ class MissionRunner:
             TaskState.READY: lambda: self._advance(task_id, data, TaskState.IN_PROGRESS),
             TaskState.IN_PROGRESS: lambda: self._author(task_id, data),
             TaskState.RETEST: lambda: self._author(task_id, data),
-            TaskState.ACTION_REQUIRED: lambda: self._advance(task_id, data, TaskState.RETEST),
+            TaskState.ACTION_REQUIRED: lambda: self._action_required(task_id, data),
             TaskState.CI_PENDING: lambda: self._ci(task_id, data),
             TaskState.IN_REVIEW: lambda: self._review(task_id, data),
             TaskState.WAITING_REVIEWER: lambda: self._waiting_reviewer(task_id, data),
@@ -320,21 +328,70 @@ class MissionRunner:
         return self.inspect(task_id)
 
     def _acquire(self, task_id, data, *, capability, for_review=False):
+        role = "review" if for_review else "author"
+        failed = (data.get("failed_channels") or {}).get(
+            f"{role}:{data['round']}", [])
         try:
             return self.gateway.acquire(
                 capability, for_review=for_review,
+                exclude_channel_ids=set(failed),
                 author_family=data["author_family"] if for_review else None,
                 task_id=task_id, cost_rounds=1 if for_review else 0,
                 cost_requests=1, cost_tokens=1000)
         except BudgetExceeded as exc:
             state = TaskState(self.inspect(task_id)["state"])
-            if state in (TaskState.IN_REVIEW, TaskState.WAITING_REVIEWER,
+            if state in (TaskState.IN_PROGRESS, TaskState.RETEST,
+                         TaskState.IN_REVIEW, TaskState.WAITING_REVIEWER,
                          TaskState.ACTION_REQUIRED, TaskState.CONSENSUS):
                 self._transition(task_id, TaskState.ESCALATED)
             return self._blocked(task_id, data,
                                  f"orçamento esgotado: {exc}", notify=True)
 
+    def _no_adapter(self, task_id, data, selection, channel):
+        # REV-002: sem adaptador, nada foi chamado — reconcilia a
+        # reserva a zero antes de liberar, senão o orçamento fica
+        # cobrado por uma chamada que nunca existiu.
+        self.gateway.reconcile_budget(
+            selection.lease_id, actual_rounds=0, actual_requests=0,
+            actual_tokens=0)
+        self.gateway.release(selection.lease_id)
+        return self._blocked(
+            task_id, data,
+            f"sem adaptador para canal {channel.channel_id} (#4)")
+
+    def _adapter_error(self, task_id, data, selection, channel, role, exc):
+        # REV-008: exceção do adaptador é outcome=error registrado
+        # (breaker/orçamento coerentes), não crash do loop. A
+        # chamada pode ter consumido: requests/tokens da reserva
+        # ficam; rodada de review não consumida (REV-001).
+        try:
+            self.gateway.record_outcome(
+                channel.channel_id, "error",
+                lease_id=selection.lease_id, actual_rounds=0,
+                actual_requests=1, actual_tokens=1000)
+        except GatewayError:
+            self.gateway.release(selection.lease_id)
+        self._mark_failed(data, "review" if role == "revisor" else "author", channel.channel_id)
+        return self._blocked(
+            task_id, data,
+            f"{role} levantou {type(exc).__name__}: {exc}; "
+            "outcome=error, reroteando", retryable=True)
+
+    def _mark_failed(self, data, role, channel_id):
+        # Canal que falhou (error/timeout/exceção) não é reselecionado
+        # no mesmo papel+rodada: error não degrada o canal sozinho e
+        # o loop queimaria orçamento no mesmo canal.
+        failed = dict(data.get("failed_channels") or {})
+        key = f"{role}:{data['round']}"
+        failed[key] = sorted(set(failed.get(key, [])) | {channel_id})
+        data["failed_channels"] = failed
+
     def _author(self, task_id, data):
+        pending = data.get("pending_author")
+        if pending and pending.get("round") == data["round"]:
+            # Checkpoint de autor já pago/chamado: retomar só reaplica
+            # efeitos externos idempotentes, sem recobrar/rechamar.
+            return self._author_effects(task_id, data, pending)
         selection = self._acquire(task_id, data, capability="code")
         if isinstance(selection, dict):
             return selection
@@ -344,17 +401,19 @@ class MissionRunner:
         channel = selection.channel
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
-            self.gateway.release(selection.lease_id)
-            return self._blocked(
-                task_id, data,
-                f"sem adaptador para canal {channel.channel_id} (#4)")
+            return self._no_adapter(task_id, data, selection, channel)
         ctx = {"task_id": task_id, "round": data["round"],
                "issue_number": self.store.get_mission(task_id)["issue_number"],
                "review": data.get("review")}
-        result = adapter.author(ctx)
+        try:
+            result = adapter.author(ctx)
+        except Exception as exc:  # adaptador fora do contrato
+            return self._adapter_error(
+                task_id, data, selection, channel, "autor", exc)
         self.gateway.record_outcome(
             channel.channel_id, result.outcome, lease_id=selection.lease_id,
             retry_after_seconds=result.retry_after_seconds,
+            actual_rounds=0,
             actual_requests=result.actual_requests,
             actual_tokens=result.actual_tokens)
         if result.outcome == "auth":
@@ -365,33 +424,49 @@ class MissionRunner:
             return self._blocked(task_id, data,
                                  "canal do autor DEGRADED_AUTH", notify=True)
         if result.outcome != "success":
+            if result.outcome in ("error", "timeout"):
+                self._mark_failed(data, "author", channel.channel_id)
             return self._blocked(
                 task_id, data,
                 f"autor outcome={result.outcome}; reroteando/cooldown",
                 retryable=True)
         if not _SHA.fullmatch(result.head_sha or ""):
             raise MissionError(f"autor devolveu head inválido: {result.head_sha!r}")
+        # REV-003: checkpoint ANTES de qualquer efeito externo.
+        pending = {"round": data["round"], "head_sha": result.head_sha,
+                   "summary": result.summary,
+                   "author_family": channel.family,
+                   "author_channel": channel.channel_id}
+        data.update(author_family=channel.family,
+                    author_channel=channel.channel_id,
+                    pending_author=pending)
+        self._save(task_id, data)
+        return self._author_effects(task_id, data, pending)
+
+    def _author_effects(self, task_id, data, pending):
         repo = self.profile.repository
         issue_number = self.store.get_mission(task_id)["issue_number"]
         self.github.ensure_branch(repo, data["branch"])
         pr = self.github.ensure_pr(
             repo, data["branch"], self.profile.default_branch,
             f"Missão {task_id}: issue #{issue_number}",
-            f"Refs #{issue_number}\n\n{result.summary}")
+            f"Refs #{issue_number}\n\n{pending['summary']}")
         self.github.comment_once(
-            repo, pr["number"], f"mission:{task_id}:author:{data['round']}",
-            f"Autor {channel.family} rodada {data['round']}: {result.summary}")
+            repo, pr["number"],
+            f"mission:{task_id}:author:{pending['round']}",
+            f"Autor {pending['author_family']} rodada "
+            f"{pending['round']}: {pending['summary']}")
         if self.after_external:
             self.after_external("author_pr")
-        data.update(author_family=channel.family,
-                    author_channel=channel.channel_id,
-                    pr_number=pr["number"], head_sha=result.head_sha)
+        data.update(pr_number=pr["number"], head_sha=pending["head_sha"])
         self._save(task_id, data)
         self._transition(task_id, TaskState.CI_PENDING,
-                         head_sha=result.head_sha)
+                         head_sha=pending["head_sha"])
+        data["pending_author"] = None
+        self._save(task_id, data)
         return self.inspect(task_id)
 
-    def _ci(self, task_id, data):
+    def _ci_status(self, data) -> tuple[bool, str]:
         checks = self.github.checks(self.profile.repository, data["head_sha"])
         required = self.profile.required_checks
         missing = [c for c in required if c not in checks]
@@ -399,13 +474,20 @@ class MissionRunner:
                   if checks.get(c) in ("failure", "cancelled", "timed_out")]
         pending = [c for c in required
                    if checks.get(c) in ("pending", "queued", "in_progress")]
-        if missing or pending:
-            return self._blocked(
-                task_id, data,
-                f"CI pendente/ausente no head: missing={missing} pending={pending}")
         if failed:
-            self._transition(task_id, TaskState.IN_PROGRESS)
-            return self._blocked(task_id, data, f"CI vermelho: {failed}", retryable=True)
+            return False, f"CI vermelho: {failed}"
+        if missing or pending:
+            return False, (f"CI pendente/ausente no head: "
+                           f"missing={missing} pending={pending}")
+        return True, "CI verde no head"
+
+    def _ci(self, task_id, data):
+        green, reason = self._ci_status(data)
+        if not green:
+            if reason.startswith("CI vermelho"):
+                self._transition(task_id, TaskState.IN_PROGRESS)
+                return self._blocked(task_id, data, reason, retryable=True)
+            return self._blocked(task_id, data, reason)
         self._transition(task_id, TaskState.IN_REVIEW)
         self._save(task_id, data)
         return self.inspect(task_id)
@@ -419,11 +501,32 @@ class MissionRunner:
         self._save(task_id, data)
         return self.inspect(task_id)
 
+    def _action_required(self, task_id, data):
+        pending = data.get("pending_review")
+        if pending and not pending.get("gate_allowed") \
+                and pending.get("round") == data["round"]:
+            # Transição já feita, incremento da rodada não gravado
+            # (interrupção entre os dois): fecha sem rechamar.
+            data["round"] += 1
+            data["pending_review"] = None
+            self._save(task_id, data)
+            return self.inspect(task_id)
+        return self._advance(task_id, data, TaskState.RETEST)
+
     def _review(self, task_id, data):
+        pending = data.get("pending_review")
+        if pending and pending.get("round") == data["round"]:
+            return self._apply_review_checkpoint(task_id, data, pending)
         if data["round"] > self.profile.max_review_rounds:
             self._transition(task_id, TaskState.ESCALATED)
             return self._blocked(task_id, data, "teto de rodadas atingido",
                                  notify=True)
+        # REV-005: CI reconsultado no head antes de chamar revisor
+        # e de novo antes do gate — verde antigo não vale.
+        green, reason = self._ci_status(data)
+        if not green:
+            return self._blocked(
+                task_id, data, f"gate sem CI verde atual: {reason}")
         selection = self._acquire(task_id, data, capability="review",
                                   for_review=True)
         if isinstance(selection, dict):
@@ -438,18 +541,22 @@ class MissionRunner:
             raise MissionError("gateway devolveu revisor da família do autor")
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
-            self.gateway.release(selection.lease_id)
-            return self._blocked(
-                task_id, data,
-                f"sem adaptador para canal {channel.channel_id} (#4)")
+            return self._no_adapter(task_id, data, selection, channel)
         ctx = {"task_id": task_id, "round": data["round"],
                "head_sha": data["head_sha"],
                "author_family": data["author_family"],
                "reviewer_family": channel.family}
-        result = adapter.review(ctx)
+        try:
+            result = adapter.review(ctx)
+        except Exception as exc:  # adaptador fora do contrato
+            return self._adapter_error(
+                task_id, data, selection, channel, "revisor", exc)
+        # REV-001: rodada só consumida em review concluído; falha
+        # (quota/auth/error/timeout) reconcilia actual_rounds=0.
         self.gateway.record_outcome(
             channel.channel_id, result.outcome, lease_id=selection.lease_id,
             retry_after_seconds=result.retry_after_seconds,
+            actual_rounds=1 if result.outcome == "success" else 0,
             actual_requests=result.actual_requests,
             actual_tokens=result.actual_tokens)
         if result.outcome == "auth":
@@ -457,6 +564,8 @@ class MissionRunner:
             return self._blocked(task_id, data,
                                  "canal do revisor DEGRADED_AUTH", notify=True)
         if result.outcome != "success":
+            if result.outcome in ("error", "timeout"):
+                self._mark_failed(data, "review", channel.channel_id)
             return self._blocked(
                 task_id, data,
                 f"revisor outcome={result.outcome}; reroteando/cooldown",
@@ -471,24 +580,48 @@ class MissionRunner:
             return self._blocked(
                 task_id, data,
                 f"review fora do contrato: {errors or review}", notify=True)
-        gate = evaluate_gate(review, ci_green=True)
-        self.store.record_gate(task_id, data["head_sha"], gate)
-        self.store.record_review_round(
-            self.profile.repository, data["pr_number"], data["round"],
-            data["head_sha"])
-        self.github.comment_once(
-            self.profile.repository, data["pr_number"],
-            f"mission:{task_id}:review:{data['round']}",
-            f"Review rodada {data['round']}: {review['verdict']} "
-            f"({channel.family}); gate allowed={gate.allowed}")
-        if self.after_external:
-            self.after_external("review_comment")
+        green, reason = self._ci_status(data)
+        gate = evaluate_gate(review, ci_green=green)
+        pending = {"round": data["round"], "head_sha": data["head_sha"],
+                   "review": review, "gate_allowed": gate.allowed,
+                   "gate_reasons": list(gate.reasons),
+                   "reviewer_family": channel.family,
+                   "reviewer_channel": channel.channel_id}
         data.update(reviewer_family=channel.family,
                     reviewer_channel=channel.channel_id, review=review,
-                    gate_reasons=list(gate.reasons))
-        self._save(task_id, data)
-        if gate.allowed:
+                    gate_reasons=list(gate.reasons),
+                    pending_review=pending)
+        data["steps"] = data.get("steps", 0) + 1
+        # REV-004: checkpoint + gate + rodada numa transação só,
+        # antes do comentário externo e da transição.
+        mission = self.store.get_mission(task_id)
+        self.store.record_review_checkpoint(
+            task_id, mission["repo"], mission["issue_number"], data,
+            head_sha=data["head_sha"], gate=gate,
+            pr_number=data["pr_number"], round_no=data["round"],
+            now=self.clock())
+        return self._apply_review_checkpoint(task_id, data, pending)
+
+    def _apply_review_checkpoint(self, task_id, data, pending):
+        # REV-005: mesmo com checkpoint, gate só fecha com CI verde
+        # reconsultado agora no head exato.
+        green, reason = self._ci_status(data)
+        if pending.get("gate_allowed") and not green:
+            return self._blocked(
+                task_id, data,
+                f"checkpoint aguardando CI verde atual: {reason}")
+        review = pending["review"]
+        self.github.comment_once(
+            self.profile.repository, data["pr_number"],
+            f"mission:{task_id}:review:{pending['round']}",
+            f"Review rodada {pending['round']}: {review['verdict']} "
+            f"({pending['reviewer_family']}); "
+            f"gate allowed={pending['gate_allowed']}")
+        if self.after_external:
+            self.after_external("review_comment")
+        if pending["gate_allowed"]:
             self._transition(task_id, TaskState.READY_TO_MERGE)
+            data["pending_review"] = None
             data["blocked_reason"] = (
                 "gate fechado; merge exige autorização humana "
                 "(sem merge autônomo nesta fatia)")
@@ -496,6 +629,7 @@ class MissionRunner:
         else:
             self._transition(task_id, TaskState.ACTION_REQUIRED)
             data["round"] += 1
+            data["pending_review"] = None
             self._save(task_id, data)
         return self.inspect(task_id)
 
@@ -552,11 +686,15 @@ def main(argv: list[str] | None = None) -> int:
             result = runner.run(args.task_id)
         else:
             result = runner.inspect(args.task_id)
-        fake_path.write_text(json.dumps(github.to_json()))
         print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
         return 0
     finally:
-        runner.store.close()
+        # REV-009: persiste o fake mesmo em exceção/interrupção —
+        # efeito externo já feito não some do estado retomável.
+        try:
+            fake_path.write_text(json.dumps(github.to_json()))
+        finally:
+            runner.store.close()
 
 
 if __name__ == "__main__":

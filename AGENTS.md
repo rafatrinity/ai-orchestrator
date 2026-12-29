@@ -95,8 +95,8 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     é decisão de Rafael, por repo, após gate de confiança e piloto.
 
 12. **Estados de falha e perfil consumido (issues #11/#17).**
-    `ESCALATED` (de `CONSENSUS`/`IN_REVIEW`/`WAITING_REVIEWER`/
-    `ACTION_REQUIRED`), `WAITING_AUTH` (reflexo na tarefa do
+    `ESCALATED` (de `CONSENSUS`/`IN_PROGRESS`/`RETEST`/`IN_REVIEW`/
+    `WAITING_REVIEWER`/`ACTION_REQUIRED`), `WAITING_AUTH` (reflexo na tarefa do
     `DEGRADED_AUTH` do canal; estacionar não consome rodada) e
     `CANCELLED` (terminal, de qualquer estado não terminal exceto
     `MERGED`) fazem parte da máquina. Retomada é restrita pela
@@ -145,8 +145,17 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     CI → revisor de família distinta → gate e para em
     `READY_TO_MERGE` instruindo merge autorizado — nunca mergeia.
     Efeitos externos são idempotentes por chave determinística
-    (branch/marker) e transições por `run_id` de passo; retomar
-    após interrupção não duplica PR/comentário. Fatia atual é fake
+    (branch/marker) e transições por `run_id` de passo; checkpoint
+    do autor é gravado antes dos efeitos e o de review é atômico
+    com gate+rodada no store — retomar após interrupção não
+    rechama adaptador, não recobra orçamento e não duplica
+    PR/comentário. Rodada de review só é consumida em review
+    concluído (falha reconcilia `actual_rounds=0`); sem adaptador
+    a reserva reconcilia a zero; exceção do adaptador vira
+    `outcome=error` e o canal não é reselecionado no mesmo
+    papel+rodada. CI é reconsultado no head antes do revisor e
+    antes de fechar o gate. `head_sha` do `inspect` vem só da
+    tarefa no store. Fatia atual é fake
     (`--fake` obrigatório); adaptador real/sandbox é a #4, sem
     fingir proveniência nem autonomia.
 

@@ -41,7 +41,8 @@ TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
         TaskState.WAITING_AUTH}) | _CANCEL,
     TaskState.READY: frozenset({TaskState.IN_PROGRESS}) | _CANCEL,
     TaskState.IN_PROGRESS: frozenset({
-        TaskState.CI_PENDING, TaskState.WAITING_AUTH}) | _CANCEL,
+        TaskState.CI_PENDING, TaskState.WAITING_AUTH,
+        TaskState.ESCALATED}) | _CANCEL,
     # CI vermelho volta para implementação; verde segue para revisão.
     TaskState.CI_PENDING: frozenset({
         TaskState.IN_REVIEW, TaskState.IN_PROGRESS}) | _CANCEL,
@@ -57,7 +58,8 @@ TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
         TaskState.RETEST, TaskState.ESCALATED,
         TaskState.WAITING_AUTH}) | _CANCEL,
     TaskState.RETEST: frozenset({
-        TaskState.CI_PENDING, TaskState.IN_REVIEW}) | _CANCEL,
+        TaskState.CI_PENDING, TaskState.IN_REVIEW,
+        TaskState.WAITING_AUTH, TaskState.ESCALATED}) | _CANCEL,
     # Gate pode reabrir (novo achado, CI quebrou) antes do merge.
     TaskState.READY_TO_MERGE: frozenset({
         TaskState.MERGED, TaskState.ACTION_REQUIRED}) | _CANCEL,
@@ -71,14 +73,16 @@ TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     # (RESUME_TARGETS) para escalação não virar atalho de gate.
     TaskState.ESCALATED: frozenset({
         TaskState.PROPOSED, TaskState.CONSENSUS, TaskState.READY,
-        TaskState.IN_REVIEW, TaskState.WAITING_REVIEWER,
+        TaskState.IN_PROGRESS, TaskState.RETEST, TaskState.IN_REVIEW,
+        TaskState.WAITING_REVIEWER,
         TaskState.ACTION_REQUIRED}) | _CANCEL,
     # Terminal, sem saída.
     TaskState.CANCELLED: frozenset(),
     # Retomada após reauth só para o estado de origem (store impõe);
     # estacionar não consome rodada nem orçamento de review.
     TaskState.WAITING_AUTH: frozenset({
-        TaskState.CONSENSUS, TaskState.IN_PROGRESS, TaskState.IN_REVIEW,
+        TaskState.CONSENSUS, TaskState.IN_PROGRESS, TaskState.RETEST,
+        TaskState.IN_REVIEW,
         TaskState.WAITING_REVIEWER, TaskState.ACTION_REQUIRED}) | _CANCEL,
 }
 
@@ -90,7 +94,8 @@ RESUME_TARGETS: dict[TaskState, dict[TaskState, frozenset[TaskState]]] = {
     TaskState.WAITING_AUTH: {
         origin: frozenset({origin})
         for origin in (TaskState.CONSENSUS, TaskState.IN_PROGRESS,
-                       TaskState.IN_REVIEW, TaskState.WAITING_REVIEWER,
+                       TaskState.RETEST, TaskState.IN_REVIEW,
+                       TaskState.WAITING_REVIEWER,
                        TaskState.ACTION_REQUIRED)
     },
     TaskState.ESCALATED: {
@@ -103,6 +108,10 @@ RESUME_TARGETS: dict[TaskState, dict[TaskState, frozenset[TaskState]]] = {
             TaskState.WAITING_REVIEWER, TaskState.IN_REVIEW}),
         TaskState.ACTION_REQUIRED: frozenset({
             TaskState.ACTION_REQUIRED, TaskState.IN_REVIEW}),
+        # Orçamento/impasse na implementação: decisão humana retoma
+        # exatamente onde parou (autor de novo), sem pular CI/gate.
+        TaskState.IN_PROGRESS: frozenset({TaskState.IN_PROGRESS}),
+        TaskState.RETEST: frozenset({TaskState.RETEST}),
     },
 }
 
