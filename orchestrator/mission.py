@@ -2,8 +2,9 @@
 
 Espinha determinística issue -> autor -> PR -> CI -> revisor de
 família distinta -> gate, **sem merge**: o fim é READY_TO_MERGE com
-instrução para merge autorizado por humano. Adaptadores reais são a
-issue #4; aqui o contrato é exercitado por fakes injetáveis.
+instrução para merge autorizado por humano. Adaptador Gemini real é a issue #4 e o cliente GitHub real
+(``orchestrator/github_client.py``) entra pela CLI ``--github``
+supervisionada; fakes seguem injetáveis p/ teste/CLI fake.
 
 Idempotência externa: branch/PR/comentário são ``ensure_*``/
 ``comment_once`` por chave determinística (branch da missão, marker
@@ -60,7 +61,8 @@ class ReviewResult:
 
 class GitHubClient(Protocol):
     def get_issue(self, repo: str, number: int) -> dict[str, Any]: ...
-    def ensure_branch(self, repo: str, branch: str) -> str: ...
+    def ensure_branch(self, repo: str, branch: str,
+                      head_sha: str | None = None) -> str: ...
     def ensure_pr(self, repo: str, branch: str, base: str,
                   title: str, body: str) -> dict[str, Any]: ...
     def comment_once(self, repo: str, number: int, marker: str,
@@ -92,7 +94,7 @@ class FakeGitHubClient:
             raise MissionError(f"issue inexistente no fake: {repo}#{number}")
         return dict(issue)
 
-    def ensure_branch(self, repo, branch):
+    def ensure_branch(self, repo, branch, head_sha=None):
         self.branches.add((repo, branch))
         return branch
 
@@ -492,7 +494,8 @@ class MissionRunner:
     def _author_effects(self, task_id, data, pending):
         repo = self.profile.repository
         issue_number = self.store.get_mission(task_id)["issue_number"]
-        self.github.ensure_branch(repo, data["branch"])
+        self.github.ensure_branch(repo, data["branch"],
+                                  pending["head_sha"])
         pr = self.github.ensure_pr(
             repo, data["branch"], self.profile.default_branch,
             f"Missão {task_id}: issue #{issue_number}",
@@ -792,8 +795,15 @@ class MissionRunner:
         return self.inspect(task_id)
 
 
-def _fake_runner(db: Path, profile_path: str, issue_number: int,
-                 repo: str) -> tuple[MissionRunner, FakeGitHubClient, Path]:
+def _cli_runner(db: Path, profile_path: str, issue_number: int,
+                repo: str, *, real_github: bool,
+                repo_path: str) -> tuple[MissionRunner, Path | None]:
+    """Runner da CLI; ``real_github`` troca só o cliente GitHub.
+
+    Sem ``real_github`` o estado fake persiste ao lado do DB
+    (retomada idempotente); com ele, efeitos são reais e o estado
+    retomável é o próprio GitHub + store — nada de arquivo fake.
+    """
     store = Store(db)
     profile = load_profile(profile_path)
     gateway = ProviderGateway.from_profile(store, profile)
@@ -803,44 +813,58 @@ def _fake_runner(db: Path, profile_path: str, issue_number: int,
         gateway.register_channel(
             channel_id, provider=provider, model=model, channel="api",
             family=family, capabilities=["code", "review"])
-    fake_path = Path(str(db) + ".fake-github.json")
-    if fake_path.exists():
-        github = FakeGitHubClient.from_json(
-            json.loads(fake_path.read_text()))
+    fake_path: Path | None = None
+    if real_github:
+        from .github_client import GitHubRealClient
+        github: GitHubClient = GitHubRealClient(repo_path=Path(repo_path))
     else:
-        github = FakeGitHubClient()
-    github.issues.setdefault((repo, issue_number),
-                             {"number": issue_number, "state": "open",
-                              "title": "missão fake"})
+        fake_path = Path(str(db) + ".fake-github.json")
+        fake = FakeGitHubClient.from_json(
+            json.loads(fake_path.read_text())) if fake_path.exists() \
+            else FakeGitHubClient()
+        fake.issues.setdefault((repo, issue_number),
+                               {"number": issue_number, "state": "open",
+                                "title": "missão fake"})
+        github = fake
     adapters = {"fake-google": FakeAgentAdapter(),
                 "fake-anthropic": FakeAgentAdapter()}
-    return MissionRunner(store, gateway, github, adapters, profile), github, fake_path
+    return MissionRunner(store, gateway, github, adapters, profile), fake_path
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Walking skeleton de missão (fatia fake supervisionada)")
+        description="Missão supervisionada (sem merge; gate para em "
+                    "READY_TO_MERGE)")
     parser.add_argument("command", choices=["create", "run", "resume", "inspect"])
     parser.add_argument("task_id")
     parser.add_argument("--db", default=None)
     parser.add_argument("--profile", default="orchestrator.yml")
     parser.add_argument("--issue", type=int, default=16)
     parser.add_argument("--fake", action="store_true",
-                        help="adaptadores fake (skeleton #16)")
+                        help="adaptadores e GitHub fake (skeleton #16)")
     parser.add_argument("--gemini", action="store_true",
                         help="autor Gemini API real (#4); GitHub segue "
                              "fake supervisionado, sem push/merge")
+    parser.add_argument("--github", action="store_true",
+                        help="cliente GitHub real supervisionado "
+                             "(push branch mission/*, PR/checks/"
+                             "comentários reais, sem merge); implica "
+                             "autor Gemini real")
     parser.add_argument("--repo-path", default=".",
-                        help="checkout local p/ worktree do harness")
+                        help="checkout local p/ worktree do harness e "
+                             "push da branch da missão")
     args = parser.parse_args(argv)
-    if args.fake == args.gemini:
-        parser.error("escolha exatamente um: --fake ou --gemini")
+    if args.fake and (args.gemini or args.github):
+        parser.error("--fake não combina com --gemini/--github")
+    if not (args.fake or args.gemini or args.github):
+        parser.error("escolha um modo: --fake, --gemini ou --github")
     profile = load_profile(args.profile)
     db = Path(args.db) if args.db else Path(
         "~/.local/state/ai-orchestrator/state.sqlite3").expanduser()
-    runner, github, fake_path = _fake_runner(
-        db, args.profile, args.issue, profile.repository)
-    if args.gemini:
+    runner, fake_path = _cli_runner(
+        db, args.profile, args.issue, profile.repository,
+        real_github=args.github, repo_path=args.repo_path)
+    if args.gemini or args.github:
         from .harness import GeminiAdapter
         runner.gateway.register_channel(
             "gemini-api", provider="gemini", model="gemini-4-hydrogen",
@@ -866,7 +890,9 @@ def main(argv: list[str] | None = None) -> int:
         # REV-009: persiste o fake mesmo em exceção/interrupção —
         # efeito externo já feito não some do estado retomável.
         try:
-            fake_path.write_text(json.dumps(github.to_json()))
+            if fake_path is not None:
+                assert isinstance(runner.github, FakeGitHubClient)
+                fake_path.write_text(json.dumps(runner.github.to_json()))
         finally:
             runner.store.close()
 

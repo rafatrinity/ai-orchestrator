@@ -2,149 +2,59 @@
   "verdict": "APPROVED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 5,
+  "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "6419c8864d0d407448755bbc7dbb46054a114c00",
+  "head_sha": "4844230cae4ecc9b912ba3f8d675e65e17b1cacd",
   "items": [
     {
       "id": "REV-001",
-      "severity": "IMPROVEMENT",
-      "category": "harness",
-      "location": "orchestrator/harness.py canonical_rel/write_file",
-      "description": "canonicalizar antes do deny de governança",
-      "suggested_fix": "canonicalizar antes do deny de governança",
+      "severity": "BLOCKER",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py _surrogate_transport/_request",
+      "description": "exceção encadeava causa com possível token/header",
+      "suggested_fix": "from None em todo o cliente; exceção do transporte/pusher não atravessa (só tipo); segredo redigido em mensagem/stderr",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
     },
     {
       "id": "REV-002",
-      "severity": "IMPROVEMENT",
-      "category": "harness",
-      "location": "orchestrator/harness.py Sandbox.run_verify",
-      "description": "run_verify fail-closed sem bubblewrap",
-      "suggested_fix": "run_verify fail-closed sem bubblewrap",
+      "severity": "BLOCKER",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py comment_once",
+      "description": "check-then-post concorrente duplicava comentário",
+      "suggested_fix": "lock thread+arquivo por repo/número/marker serializa check+POST; duplicata externa reconciliada mantendo a mais antiga",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
     },
     {
       "id": "REV-003",
-      "severity": "IMPROVEMENT",
-      "category": "harness",
-      "location": "orchestrator/providers.py authorize_call; harness._generate",
-      "description": "orçamento por chamada: authorize_call no gateway, maxOutputTokens, teto requests",
-      "suggested_fix": "orçamento por chamada: authorize_call no gateway, maxOutputTokens, teto requests",
+      "severity": "BLOCKER",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py ensure_pr/comment_once",
+      "description": "exceção de transporte no POST (efeito ambíguo) sem reconsulta",
+      "suggested_fix": "reconsultar PR/marker após exceção no POST antes de repetir ou desistir",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
     },
     {
       "id": "REV-004",
-      "severity": "IMPROVEMENT",
-      "category": "harness",
-      "location": "orchestrator/harness.py _generate/_actual_tokens",
-      "description": "usage ausente/inválido/bool não vira zero",
-      "suggested_fix": "usage ausente/inválido/bool não vira zero",
+      "severity": "BLOCKER",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py _redact",
+      "description": "redação de credenciais incompleta: só hsurr/Bearer/token GitHub conhecidos",
+      "suggested_fix": "_redact genérico: Authorization qualquer esquema, header-like (hifenizado/sensível/cookie), userinfo de URL, query/fragmento/form sensível; testes adversariais",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
+      "commit_sha": "6cb5d1985fb586702880c5aefd39ef036fead2de"
     },
     {
       "id": "REV-005",
-      "severity": "IMPROVEMENT",
-      "category": "harness",
-      "location": "orchestrator/harness.py author/review; mission._author",
-      "description": "verify falho outcome verify_failed + evidência ao revisor",
-      "suggested_fix": "verify falho outcome verify_failed + evidência ao revisor",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
-    },
-    {
-      "id": "REV-006",
-      "severity": "IMPROVEMENT",
-      "category": "harness",
-      "location": "orchestrator/harness.py Sandbox.search_text",
-      "description": "search_text sem seguir symlink",
-      "suggested_fix": "search_text sem seguir symlink",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "e9f0708ccdfc66b0023eeb71795a1fded507274a"
-    },
-    {
-      "id": "REV-007",
       "severity": "BLOCKER",
-      "category": "harness",
-      "location": "orchestrator/providers.py authorize_call; store schema v6",
-      "description": "B1 dupla reserva da primeira chamada",
-      "suggested_fix": "reserva inicial autoriza a 1a chamada; delta atomico de pior caso",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py _git/ensure_branch",
+      "description": "TimeoutExpired do git vazava cmd/stdout/stderr parciais (possível credencial) atravessando/encadeando",
+      "suggested_fix": "capturar e converter sanitizado from None sem ecoar saída; ensure_branch converte qualquer exceção do pusher; testes push stderr + timeout traceback sem segredo",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "1401905bea9b923654b380eac9423b9dd7bf46b6"
-    },
-    {
-      "id": "REV-008",
-      "severity": "BLOCKER",
-      "category": "harness",
-      "location": "orchestrator/harness.py Sandbox.run_verify",
-      "description": "B2 sandbox sem limites de recursos",
-      "suggested_fix": "rlimits CPU/memoria/arquivo, watchdog processos/RSS/CPU, saida streaming com teto, kill do grupo",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "1401905bea9b923654b380eac9423b9dd7bf46b6"
-    },
-    {
-      "id": "REV-009",
-      "severity": "BLOCKER",
-      "category": "harness",
-      "location": "orchestrator/harness.py Sandbox.run_verify/_storage_usage",
-      "description": "B2 armazenamento agregado/inodes sem quota",
-      "suggested_fix": "quota /work+/tmp tamanho+inodes watchdog, tmpfs --size",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "e5c6163b631ffbbed727485fae97443d64bfba6f"
-    },
-    {
-      "id": "REV-010",
-      "severity": "BLOCKER",
-      "category": "harness",
-      "location": "orchestrator/harness.py _namespace_stats/_kill_namespace",
-      "description": "descendentes setsid escapavam watchdog/killpg",
-      "suggested_fix": "contenção por namespace PID via --info-fd, kill de todos os membros, teste setsid",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "e5c6163b631ffbbed727485fae97443d64bfba6f"
-    },
-    {
-      "id": "REV-011",
-      "severity": "BLOCKER",
-      "category": "store",
-      "location": "orchestrator/store.py migrate v5->v6",
-      "description": "reserva viva antiga migra authorized_calls=0 e subcobra próxima chamada",
-      "suggested_fix": "reserva não reconciliada migra authorized_calls=1",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "e5c6163b631ffbbed727485fae97443d64bfba6f"
-    },
-    {
-      "id": "REV-012",
-      "severity": "BLOCKER",
-      "category": "harness",
-      "location": "orchestrator/harness.py Sandbox.run_verify/_storage_usage/search_text",
-      "description": "B1 /work sem quota rigida: watchdog poll perdia p/ escrita concorrente",
-      "suggested_fix": "/work+/tmp subdirs do mesmo tmpfs size+nr_inodes via unshare; ENOSPC kernel; sync-back limitado",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "6419c8864d0d407448755bbc7dbb46054a114c00"
-    },
-    {
-      "id": "REV-013",
-      "severity": "BLOCKER",
-      "category": "harness",
-      "location": "orchestrator/harness.py Sandbox.run_verify/_storage_usage/search_text",
-      "description": "B2 scanner inodes materializava paths em memoria",
-      "suggested_fix": "traversal incremental scandir com teto de visitas/stack em storage e search_text",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "6419c8864d0d407448755bbc7dbb46054a114c00"
-    },
-    {
-      "id": "REV-014",
-      "severity": "BLOCKER",
-      "category": "harness",
-      "location": "orchestrator/harness.py Sandbox.run_verify/_storage_usage/search_text",
-      "description": "B3 cleanup info-fd pos-Popen nao garantido",
-      "suggested_fix": "try/finally pos-Popen mata grupo+namespace, espera wrapper, fecha fds",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "6419c8864d0d407448755bbc7dbb46054a114c00"
+      "commit_sha": "4844230cae4ecc9b912ba3f8d675e65e17b1cacd"
     }
   ]
 }

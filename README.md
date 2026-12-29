@@ -84,8 +84,8 @@ CI é reconsultado no head antes do revisor e do gate; rodada de
 review só conta quando o review conclui. Custo por missão (rodadas,
 requests, tokens, tempo manual/decorrido) sai no `inspect`.
 `WAITING_REVIEWER`, cooldown com reroteamento, `WAITING_AUTH` e
-teto de orçamento são representados. Missão real pequena segue
-critério restante da #16:
+teto de orçamento são representados. Cliente GitHub real entrou supervisionado (seção abaixo);
+missão real pequena segue critério restante da #16:
 
 ```bash
 ai-orchestrator-mission create m1 --fake --issue 16
@@ -127,8 +127,34 @@ armazenamento/inodes: `/work` + `/tmp` subdirs do mesmo tmpfs
 `size=` + `nr_inodes=` via unshare, ENOSPC no kernel sem janela
 de poll, sync-back limitado pela quota);
 sem bubblewrap, `run_verify` recusa
-(fail-closed, sem fallback de processo). CLI supervisionada (GitHub ainda fake, sem
+(fail-closed, sem fallback de processo). CLI supervisionada (GitHub fake, sem
 push): `ai-orchestrator-mission run m1 --gemini --repo-path .`
+
+## Cliente GitHub real (issues #16/#4, supervisionado)
+
+`orchestrator/github_client.py`: REST via cofre/surrogate
+(`custom.github-api`; token nunca em código/log/env/exceção,
+redirect recusado) + push git SSH da branch `mission/<task>` a
+partir do checkout local (origin conferido contra o repo do
+perfil, commit do autor precisa existir localmente). PR aberto
+head+base e comentário por marker HTML são consultados antes de
+criar e reconsultados após 422/resposta perdida/exceção ambígua
+no POST — retry em 429/5xx (`Retry-After` com teto) nunca duplica
+PR/comentário; comentário concorrente é serializado por lock e
+duplicata externa é reconciliada (fica o mais antigo). Exceções
+não encadeiam a causa do transporte, timeout do git vira erro
+sanitizado sem ecoar stdout/stderr parciais, e mensagem/stderr
+ecoados passam por redação genérica de credencial (Authorization
+de qualquer esquema, header-like, userinfo de URL, query sensível).
+Checks são check-runs reais paginados no SHA exato (conclusão
+mais recente; rodando é status, nunca verde presumido). Sem
+merge/aprovação no cliente: a missão para em `READY_TO_MERGE`.
+
+```bash
+ai-orchestrator-mission run m1 --github --repo-path . --issue 16
+# --github implica autor Gemini real; revisor segue família
+# distinta supervisionada até outro adaptador real (#4)
+```
 
 ## Decisões
 
