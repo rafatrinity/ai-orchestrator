@@ -126,6 +126,18 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     SQLite: `busy_timeout` explícito de 5s, sem WAL por medição
     (ADR 0002 §3), backup via `Store.backup` com restore testado.
 
+14. **Distribuição pinada (issue #20).** O núcleo é pacote
+    instalável (`pyproject.toml`, entrypoints
+    `ai-orchestrator-review-gate`/`ai-orchestrator-profile`, versão
+    em `orchestrator.__version__`); dependências e actions do CI
+    pinadas por versão exata/SHA, sem tag móvel nem `pip install`
+    solto. Cobertura é relatório no `verify.sh`, sem gate.
+    **LICENSE é decisão pendente de Rafael** — sem padrão claro nos
+    repos dele, nenhuma licença é inventada; até decidir, direitos
+    reservados por padrão. Branch nova não herda aprovação do
+    `review.json` da `main`: declara `CHANGES_REQUESTED` honesto no
+    primeiro commit (invariant 8).
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

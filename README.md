@@ -88,4 +88,36 @@ de estados inclui `ESCALATED`, `WAITING_AUTH` e `CANCELLED`
 ./scripts/verify.sh
 ```
 
-Roda compilação, validação do perfil e a suíte de testes unitários.
+Roda compilação, validação do perfil e a suíte de testes unitários
+(com relatório de cobertura quando o extra `[dev]` está instalado —
+relatório, sem gate).
+
+## Distribuição
+
+Pacote instalável a partir do checkout (versão pinável pelos repos
+participantes; publicação em PyPI está fora de escopo, issue #20):
+
+```bash
+python3 -m pip install .
+ai-orchestrator-review-gate --help
+ai-orchestrator-profile orchestrator.yml
+./scripts/test-clean-install.sh   # venv novo + entrypoints
+```
+
+Dependências e actions do CI são pinadas por versão exata/SHA
+(`pyproject.toml`, `.github/workflows/ci.yml`) — nada de tag móvel
+nem `pip install` solto.
+
+**LICENSE: decisão pendente** de Rafael (issue #20). Não há padrão
+claro nos repos públicos dele (levantado em 2026-12-29: maioria sem
+licença, MIT e GPL-3.0 divididos), então nenhuma licença foi
+inventada: até a decisão, vale o padrão legal de direitos
+reservados, apesar de o repo ser público.
+
+O `.orchestrator/review.json` mergeado na `main` é o veredito do
+último PR, não um passe para o próximo: branch nova herda o arquivo
+aprovado antigo, mas o gate o rejeita (o `head_sha` revisado não é o
+head novo e o diff desde ele toca código). O ciclo correto é a
+branch declarar `CHANGES_REQUESTED` honesto no primeiro commit e só
+gravar `APPROVED` no commit pós-veredito, tocando só esse arquivo
+(contrato no `AGENTS.md`, invariant 8).
