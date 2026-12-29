@@ -2,18 +2,13 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 1,
+  "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "c5e30e144faf4350fa3f09ae71a0a53ce0a166be",
+  "head_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7",
   "items": [
-    {
-      "id": "REV-001",
-      "severity": "IMPROVEMENT",
-      "category": "review",
-      "location": "PR #20 distribuição",
-      "description": "Revisão cruzada rodada 1 pendente; LICENSE decisão pendente de Rafael, não inventada",
-      "suggested_fix": "Revisor de família distinta avalia; Rafael decide LICENSE",
-      "disposition": "PENDING"
-    }
+    {"id": "REV-001", "severity": "NIT", "category": "distribution", "location": "pyproject.toml", "description": "Versão duplicada pyproject/__version__ podia divergir", "suggested_fix": "Versão dinâmica de fonte única orchestrator.__version__", "disposition": "FIXED_IN_PR", "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"},
+    {"id": "REV-002", "severity": "NIT", "category": "distribution", "location": "scripts/test-clean-install.sh", "description": "Clean install não assertava saída do entrypoint nem versão instalada", "suggested_fix": "grep usage + importlib.metadata == __version__", "disposition": "FIXED_IN_PR", "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"},
+    {"id": "REV-003", "severity": "NIT", "category": "distribution", "location": "tests/test_distribution.py", "description": "Teste de versão não travava fonte única", "suggested_fix": "Assert dynamic version attr e formato semver", "disposition": "FIXED_IN_PR", "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"},
+    {"id": "REV-004", "severity": "IMPROVEMENT", "category": "license", "location": "LICENSE", "description": "LICENSE aguarda decisão de Rafael; nenhuma inventada", "suggested_fix": "Rafael decide; #20 só fecha depois", "disposition": "DEFERRED_TO_ISSUE", "issue": 20, "rationale": "Decisão do dono, fora do alcance do PR"}
   ]
 }
