@@ -216,7 +216,29 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     somente-leitura exceto worktree/`/tmp`); sem bubblewrap,
     recusa fail-closed — sem fallback de processo. Famílias/rodada/head do review vêm do motor,
     nunca do modelo. CLI `--gemini` é supervisionada: GitHub segue
-    fake até cliente real/App (#5/#16).
+    fake; cliente real é a CLI `--github` (invariant 17), App é #5.
+
+17. **Cliente GitHub real supervisionado (issues #16/#4).**
+    `orchestrator/github_client.py` implementa o contrato da
+    espinha sobre a API real: REST só via cofre/surrogate
+    (`custom.github-api`, redirect recusado, token nunca em
+    código/log/env/exceção), push da branch da missão por git SSH
+    do checkout local (origin precisa ser o repo do perfil e o
+    commit do autor precisa existir localmente — SHA fantasma é
+    fail-closed, sem PR). Só branch `mission/<task>` é empurrada/
+    vira PR (`main`/`master` recusadas por construção); remoto já
+    no head exato é no-op, divergente atualiza com
+    `--force-with-lease` ancorado no SHA observado. PR/comentário
+    são idempotentes por reconsulta (PR aberto head+base, marker
+    HTML paginado): 422/corrida/resposta perdida reconsultam o
+    efeito antes de repetir POST — retry (429/5xx, `Retry-After`
+    com teto) nunca duplica. Checks são check-runs paginados no
+    SHA exato, conclusão mais recente por nome, rodando é status
+    (nunca verde presumido). O cliente **não expõe merge/
+    aprovação**: CLI `--github` (implica autor Gemini real,
+    revisor segue família distinta supervisionada) para em
+    `READY_TO_MERGE` como o fake; autonomia continua gated no
+    App (#5) + proveniência (#15).
 
 ## Autonomia e merge (estado atual)
 

@@ -1,0 +1,311 @@
+"""Cliente GitHub real com transporte mock (issues #16/#4).
+
+Nenhum teste toca rede/cofre: transporte e pusher são injetados e o
+estado "remoto" vive no mock, incluindo corrida (efeito pousa e a
+resposta se perde) — retry tem de reconsultar, nunca duplicar.
+"""
+
+import subprocess
+import tempfile
+import unittest
+import urllib.parse
+from pathlib import Path
+
+from orchestrator.github_client import GitHubError, GitHubRealClient
+from orchestrator.mission import main
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = "rafatrinity/ai-orchestrator"
+HEAD = "a" * 40
+OLD = "b" * 40
+
+
+class MockGitHub:
+    """API GitHub em memória com falhas roteirizadas por (método, trecho)."""
+
+    def __init__(self):
+        self.branches = {}          # branch -> sha
+        self.prs = []               # dicts estilo API
+        self.comments = {}          # number -> [body]
+        self.check_runs = []
+        self.calls = []
+        self.failures = []          # (method, trecho, status, pousa_efeito)
+        self.next_pr = 100
+
+    def fail_next(self, method, trecho, status, *, pousa=False):
+        self.failures.append([method, trecho, status, pousa])
+
+    def __call__(self, method, path, body):
+        self.calls.append((method, path, body))
+        for failure in list(self.failures):
+            if failure[0] == method and failure[1] in path:
+                self.failures.remove(failure)
+                if failure[3]:
+                    self._apply(method, path, body)
+                return failure[2], {"message": "falha roteirizada"}, {}
+        return self._apply(method, path, body)
+
+    def _apply(self, method, path, body):
+        parsed = urllib.parse.urlparse(path)
+        route, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+        if method == "GET" and route.endswith("/issues/16"):
+            return 200, {"number": 16, "state": "open", "title": "x",
+                         "body": "corpo"}, {}
+        if method == "GET" and route.endswith("/issues/27"):
+            return 200, {"number": 27, "state": "open",
+                         "pull_request": {"url": "x"}}, {}
+        if method == "GET" and "/git/ref/heads/" in route:
+            branch = urllib.parse.unquote(route.split("/heads/", 1)[1])
+            if branch not in self.branches:
+                return 404, {"message": "Not Found"}, {}
+            return 200, {"object": {"sha": self.branches[branch]}}, {}
+        if method == "GET" and route.endswith("/pulls"):
+            head = query["head"][0].split(":", 1)[1]
+            base = query["base"][0]
+            found = [pr for pr in self.prs
+                     if pr["head"]["ref"] == head
+                     and pr["base"]["ref"] == base
+                     and pr["state"] == "open"]
+            return 200, found, {}
+        if method == "POST" and route.endswith("/pulls"):
+            if any(pr["head"]["ref"] == body["head"]
+                   and pr["state"] == "open" for pr in self.prs):
+                return 422, {"message": "A pull request already exists"}, {}
+            self.next_pr += 1
+            pr = {"number": self.next_pr, "state": "open",
+                  "html_url": f"https://github.com/{REPO}/pull/{self.next_pr}",
+                  "head": {"ref": body["head"],
+                           "sha": self.branches.get(body["head"])},
+                  "base": {"ref": body["base"]}}
+            self.prs.append(pr)
+            return 201, pr, {}
+        if "/comments" in route:
+            number = int(route.split("/issues/", 1)[1].split("/", 1)[0])
+            if method == "GET":
+                page = int(query.get("page", ["1"])[0])
+                bodies = self.comments.get(number, [])
+                chunk = bodies[(page - 1) * 100:page * 100]
+                return 200, [{"body": b} for b in chunk], {}
+            if method == "POST":
+                self.comments.setdefault(number, []).append(body["body"])
+                return 201, {"id": len(self.comments[number])}, {}
+        if method == "GET" and route.endswith("/check-runs"):
+            page = int(query.get("page", ["1"])[0])
+            chunk = self.check_runs[(page - 1) * 100:page * 100]
+            return 200, {"total_count": len(self.check_runs),
+                         "check_runs": chunk}, {}
+        return 404, {"message": f"rota mock desconhecida {method} {route}"}, {}
+
+
+class GitHubClientTest(unittest.TestCase):
+    def setUp(self):
+        self.api = MockGitHub()
+        self.pushes = []
+        self.sleeps = []
+
+        def pusher(repo, branch, head_sha, expected):
+            self.pushes.append((repo, branch, head_sha, expected))
+            self.api.branches[branch] = head_sha
+
+        self.client = GitHubRealClient(
+            transport=self.api, pusher=pusher,
+            sleeper=self.sleeps.append)
+
+    def test_get_issue_and_pr_is_not_issue(self):
+        issue = self.client.get_issue(REPO, 16)
+        self.assertEqual(issue["state"], "open")
+        with self.assertRaises(GitHubError):
+            self.client.get_issue(REPO, 27)
+        with self.assertRaises(GitHubError):
+            self.client.get_issue("repo-sem-barra", 16)
+
+    def test_ensure_branch_push_lease_and_idempotent(self):
+        self.client.ensure_branch(REPO, "mission/m1", HEAD)
+        self.assertEqual(self.pushes, [(REPO, "mission/m1", HEAD, None)])
+        # Retomar no mesmo head: nenhum push novo.
+        self.client.ensure_branch(REPO, "mission/m1", HEAD)
+        self.assertEqual(len(self.pushes), 1)
+        # Correção de rodada: lease ancorado no SHA observado.
+        novo = "c" * 40
+        self.client.ensure_branch(REPO, "mission/m1", novo)
+        self.assertEqual(self.pushes[-1], (REPO, "mission/m1", novo, HEAD))
+
+    def test_ensure_branch_refuses_non_mission_and_bad_sha(self):
+        for branch in ("main", "master", "feat/x", "mission/../main",
+                        "mission/", "mission/a/b"):
+            with self.assertRaises(GitHubError, msg=branch):
+                self.client.ensure_branch(REPO, branch, HEAD)
+        with self.assertRaises(GitHubError):
+            self.client.ensure_branch(REPO, "mission/m1", "abc123")
+        self.assertEqual(self.pushes, [])
+
+    def test_push_failure_with_effect_landed_is_success(self):
+        def pusher(repo, branch, head_sha, expected):
+            self.api.branches[branch] = head_sha  # pousou...
+            raise GitHubError("resposta perdida")  # ...resposta não
+
+        client = GitHubRealClient(transport=self.api, pusher=pusher,
+                                  sleeper=lambda _: None)
+        self.assertEqual(client.ensure_branch(REPO, "mission/m2", HEAD),
+                         "mission/m2")
+
+    def test_push_failure_retries_then_raises(self):
+        attempts = {"n": 0}
+
+        def pusher(repo, branch, head_sha, expected):
+            attempts["n"] += 1
+            raise GitHubError("ssh fora")
+
+        client = GitHubRealClient(transport=self.api, pusher=pusher,
+                                  sleeper=lambda _: None)
+        with self.assertRaises(GitHubError):
+            client.ensure_branch(REPO, "mission/m3", HEAD)
+        self.assertEqual(attempts["n"], 3)
+
+    def test_ensure_pr_idempotent_and_race_422(self):
+        self.api.branches["mission/m1"] = HEAD
+        pr = self.client.ensure_pr(REPO, "mission/m1", "main", "t", "b")
+        again = self.client.ensure_pr(REPO, "mission/m1", "main", "t", "b")
+        self.assertEqual(pr["number"], again["number"])
+        self.assertEqual(len(self.api.prs), 1)
+        posts = [c for c in self.api.calls if c[0] == "POST"]
+        self.assertEqual(len(posts), 1)  # 2ª vez nem tenta criar
+
+    def test_ensure_pr_retry_after_lost_response_no_duplicate(self):
+        self.api.branches["mission/m1"] = HEAD
+        # POST cria no servidor mas devolve 502: reconsulta acha o PR.
+        self.api.fail_next("POST", "/pulls", 502, pousa=True)
+        pr = self.client.ensure_pr(REPO, "mission/m1", "main", "t", "b")
+        self.assertEqual(len(self.api.prs), 1)
+        self.assertEqual(pr["number"], self.api.prs[0]["number"])
+
+    def test_ensure_pr_422_without_pr_raises(self):
+        # Sem branch/commits o GitHub devolve 422 e não há PR: erro
+        # fechado com a mensagem, sem loop infinito.
+        self.api.fail_next("POST", "/pulls", 422)
+        self.api.fail_next("POST", "/pulls", 422)
+        self.api.fail_next("POST", "/pulls", 422)
+        with self.assertRaises(GitHubError) as ctx:
+            self.client.ensure_pr(REPO, "mission/m9", "main", "t", "b")
+        self.assertIn("422", str(ctx.exception))
+
+    def test_comment_once_marker_pagination_and_retry(self):
+        self.api.comments[101] = [f"comentário {i}" for i in range(150)]
+        self.assertTrue(self.client.comment_once(
+            REPO, 101, "mission:m1:author:1", "autor rodada 1"))
+        self.assertFalse(self.client.comment_once(
+            REPO, 101, "mission:m1:author:1", "autor rodada 1"))
+        marcadas = [b for b in self.api.comments[101]
+                    if "ai-orchestrator:mission:m1:author:1" in b]
+        self.assertEqual(len(marcadas), 1)
+        # POST pousa e devolve 500: retry reconsulta o marker.
+        self.api.fail_next("POST", "/comments", 500, pousa=True)
+        self.assertFalse(self.client.comment_once(
+            REPO, 101, "mission:m1:review:1", "review rodada 1"))
+        marcadas = [b for b in self.api.comments[101]
+                    if "ai-orchestrator:mission:m1:review:1" in b]
+        self.assertEqual(len(marcadas), 1)
+        with self.assertRaises(GitHubError):
+            self.client.comment_once(REPO, 101, "marker com espaço", "x")
+
+    def test_checks_latest_rerun_and_running_status(self):
+        self.api.check_runs = [
+            {"name": "verify", "conclusion": "failure",
+             "status": "completed", "completed_at": "2026-12-29T10:00:00Z",
+             "id": 1},
+            {"name": "verify", "conclusion": None, "status": "in_progress",
+             "started_at": "2026-12-29T11:00:00Z", "id": 2},
+            {"name": "review-gate", "conclusion": "success",
+             "status": "completed", "completed_at": "2026-12-29T10:05:00Z",
+             "id": 3},
+        ]
+        checks = self.client.checks(REPO, HEAD)
+        self.assertEqual(checks, {"verify": "in_progress",
+                                  "review-gate": "success"})
+        with self.assertRaises(GitHubError):
+            self.client.checks(REPO, "curto")
+
+    def test_get_retry_429_retry_after_then_success(self):
+        calls = {"n": 0}
+
+        def transport(method, path, body):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return 429, {"message": "rate"}, {"Retry-After": "7"}
+            return self.api(method, path, body)
+
+        client = GitHubRealClient(transport=transport,
+                                  pusher=lambda *a: None,
+                                  sleeper=self.sleeps.append)
+        self.assertEqual(client.get_issue(REPO, 16)["number"], 16)
+        self.assertEqual(self.sleeps, [7.0])
+
+    def test_get_retry_exhausted_raises_without_credential(self):
+        def transport(method, path, body):
+            return 503, {"message": "fora"}, {}
+
+        client = GitHubRealClient(transport=transport,
+                                  pusher=lambda *a: None,
+                                  sleeper=lambda _: None)
+        with self.assertRaises(GitHubError) as ctx:
+            client.get_issue(REPO, 16)
+        self.assertIn("503", str(ctx.exception))
+        self.assertNotIn("hsurr", str(ctx.exception))
+        self.assertNotIn("Bearer", str(ctx.exception))
+
+    def test_no_merge_surface(self):
+        # Sem merge/aprovação no cliente: autonomia é do App (#5).
+        for name in ("merge", "merge_pr", "approve", "close_pr"):
+            self.assertFalse(hasattr(self.client, name), name)
+
+
+class GitPushTest(unittest.TestCase):
+    """Pusher padrão contra checkout local (sem rede)."""
+
+    def _repo(self, tmp, remote):
+        repo = Path(tmp) / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)],
+                       check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add",
+                        "origin", remote], check=True)
+        return repo
+
+    def test_push_refuses_wrong_remote_and_missing_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(tmp, "git@github.com:outro/repo.git")
+            client = GitHubRealClient(repo_path=repo)
+            with self.assertRaises(GitHubError) as ctx:
+                client._git_push(REPO, "mission/m1", HEAD, None)
+            self.assertIn("não é", str(ctx.exception))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(tmp, f"git@github.com:{REPO}.git")
+            client = GitHubRealClient(repo_path=repo)
+            with self.assertRaises(GitHubError) as ctx:
+                client._git_push(REPO, "mission/m1", HEAD, None)
+            self.assertIn("não existe no checkout", str(ctx.exception))
+
+
+class CliGithubTest(unittest.TestCase):
+    def test_fake_and_github_conflict_and_mode_required(self):
+        with self.assertRaises(SystemExit):
+            main(["inspect", "m1", "--fake", "--github"])
+        with self.assertRaises(SystemExit):
+            main(["inspect", "m1"])
+
+    def test_github_inspect_constructs_without_network(self):
+        # Missão criada no fake; inspect --github só constrói o
+        # cliente real (sem chamada) e lê o store local.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "state.sqlite3")
+            profile = str(ROOT / "orchestrator.yml")
+            self.assertEqual(main(
+                ["create", "cli-gh", "--fake", "--db", db,
+                 "--profile", profile]), 0)
+            self.assertEqual(main(
+                ["inspect", "cli-gh", "--github", "--db", db,
+                 "--profile", profile, "--repo-path", str(ROOT)]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
