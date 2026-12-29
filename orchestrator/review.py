@@ -30,6 +30,10 @@ MAX_REVIEW_ROUNDS = 3
 # [0-9] e não \d: \d casa dígitos Unicode (ex.: "REV-٠١٢").
 _ITEM_ID = re.compile(r"REV-[0-9]{3}")
 _COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
+# head_sha do review: 40 hex exatos. SHA curto no review.json gerava
+# falso negativo (workflow compara com o SHA completo do head) e
+# ambiguidade; commit_sha de item segue 7-40.
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def _nonempty_str(value: Any) -> bool:
@@ -138,9 +142,10 @@ def validate_review(review: Any) -> list[str]:
         errors.append(f"round: inteiro entre 1 e {MAX_REVIEW_ROUNDS}")
 
     head_sha = review.get("head_sha")
-    if not _nonempty_str(head_sha) or not _COMMIT_SHA.fullmatch(head_sha):
+    if not _nonempty_str(head_sha) or not _FULL_SHA.fullmatch(head_sha):
         errors.append(
-            "head_sha: obrigatório, SHA (7-40 hex minúsculo) do commit revisado"
+            "head_sha: obrigatório, SHA completo (40 hex minúsculo) "
+            "do commit revisado"
         )
     if not _one_of(review.get("docs_sync"), DOCS_SYNC_VALUES):
         errors.append(f"docs_sync: deve ser um de {sorted(DOCS_SYNC_VALUES)}")

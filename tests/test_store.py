@@ -257,6 +257,12 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(StoreError):
             self.store.acquire_lock("x", "a", ttl_seconds=-5)
 
+    def test_lock_ttl_must_be_finite_number(self):
+        import math
+        for bad in (math.nan, math.inf, -math.inf, "60", True, None):
+            with self.assertRaises(StoreError, msg=repr(bad)):
+                self.store.acquire_lock("x", "a", ttl_seconds=bad)
+
 
 if __name__ == "__main__":
     unittest.main()

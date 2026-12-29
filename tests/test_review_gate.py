@@ -11,7 +11,7 @@ def valid_review():
         "reviewer_family": "google",
         "round": 1,
         "docs_sync": "SYNCED",
-        "head_sha": "abc1234",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "items": [
             {
                 "id": "REV-001",
@@ -269,7 +269,8 @@ class GateTest(unittest.TestCase):
 
 class HeadShaBindingTest(unittest.TestCase):
     def test_head_sha_required_and_well_formed(self):
-        for bad in (None, "", "  ", "xyz", "ABC1234", "abc1234\n", 123, []):
+        for bad in (None, "", "  ", "xyz", "ABC1234", "abc1234\n", 123, [],
+                    "a" * 7, "a" * 39, "a" * 41, "A" * 40):
             review = valid_review()
             if bad is None:
                 del review["head_sha"]

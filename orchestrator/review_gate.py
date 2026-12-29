@@ -84,10 +84,21 @@ def main(argv: list[str] | None = None) -> int:
     elif isinstance(reviewed, str) and reviewed and head != reviewed:
         changed = [c.strip() for c in args.changed_since_review.split(",")
                    if c.strip()]
-        if changed != [DEFAULT_REVIEW_PATH]:
+        # O sucessor pós-veredito só pode tocar o arquivo de review
+        # efetivamente usado (--review), não um default fixo.
+        review_path = Path(args.review)
+        if review_path.is_absolute():
+            try:
+                review_path = review_path.relative_to(Path.cwd())
+            except ValueError:
+                pass  # fora do repo: diff relativo nunca casa (fail-closed)
+        review_rel = review_path.as_posix()
+        if review_rel.startswith("./"):
+            review_rel = review_rel[2:]
+        if changed != [review_rel]:
             reasons.append(
                 f"review é do SHA {reviewed}, head real é {head} e o diff "
-                f"desde o revisado não é só {DEFAULT_REVIEW_PATH} "
+                f"desde o revisado não é só {review_rel} "
                 f"({changed or 'não informado'}); aprovação antiga não vale"
             )
 

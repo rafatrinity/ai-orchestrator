@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -463,8 +464,13 @@ class Store:
         now: float | None = None,
     ) -> bool:
         """True se adquiriu/renovou; False se outro dono vigente segura."""
-        if ttl_seconds <= 0:
-            raise StoreError("ttl_seconds deve ser positivo")
+        if (
+            isinstance(ttl_seconds, bool)
+            or not isinstance(ttl_seconds, (int, float))
+            or not math.isfinite(ttl_seconds)
+            or ttl_seconds <= 0
+        ):
+            raise StoreError("ttl_seconds deve ser finito e positivo")
         for name, value in (("resource", resource), ("owner", owner)):
             if not isinstance(value, str) or not value.strip():
                 raise StoreError(f"{name} do lock obrigatório e não vazio")

@@ -45,7 +45,15 @@ jobs:
           reviewed="$(python3 -c "import json; print(json.load(open('.orchestrator/review.json')).get('head_sha',''))" 2>/dev/null || true)"
           changed=""
           if [ -n "$reviewed" ] && [ "$reviewed" != "$HEAD_SHA" ]; then
-            changed="$(git diff --name-only "$reviewed..$HEAD_SHA" | paste -sd, - || true)"
+            # Fail-closed: SHA revisado precisa ser ancestral do head;
+            # sem ancestralidade o diff pode esconder código (história
+            # reescrita/forçada) e o vínculo não vale.
+            if git merge-base --is-ancestor "$reviewed" "$HEAD_SHA"; then
+              changed="$(git diff --name-only "$reviewed..$HEAD_SHA" | paste -sd, - || true)"
+            else
+              echo "review-gate: SHA revisado $reviewed não é ancestral do head $HEAD_SHA" >&2
+              changed="__reviewed_not_ancestor__"
+            fi
           fi
           python -m orchestrator.review_gate \
             --review .orchestrator/review.json \

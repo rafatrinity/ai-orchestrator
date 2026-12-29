@@ -13,12 +13,12 @@ VALID = {
     "reviewer_family": "google",
     "round": 1,
     "docs_sync": "SYNCED",
-    "head_sha": "abc1234",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "items": [],
 }
 
 
-def run_cli(review_path, ci_green="true", head_sha="abc1234", changed=""):
+def run_cli(review_path, ci_green="true", head_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", changed=""):
     return subprocess.run(
         [sys.executable, "-m", "orchestrator.review_gate",
          "--review", str(review_path), "--ci-green", ci_green,
@@ -83,10 +83,47 @@ class ReviewGateCliTest(unittest.TestCase):
         # Sem diff informado também bloqueia (fail-closed).
         result = run_cli(self.path, head_sha="def5678")
         self.assertEqual(result.returncode, 1)
-        # Sucessor que só atualiza o review.json: vínculo ok.
-        result = run_cli(self.path, head_sha="def5678",
-                         changed=".orchestrator/review.json")
+        # Sucessor que só atualiza o review.json: vínculo ok
+        # (caminho relativo, como no workflow).
+        rel_dir = Path(self.tmp.name) / ".orchestrator"
+        rel_dir.mkdir()
+        (rel_dir / "review.json").write_text(
+            json.dumps(VALID), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-m", "orchestrator.review_gate",
+             "--review", ".orchestrator/review.json",
+             "--ci-green", "true", "--head-sha", "b" * 40,
+             "--changed-since-review", ".orchestrator/review.json"],
+            cwd=self.tmp.name, capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)},
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_custom_review_path_successor(self):
+        # --review customizado: sucessor só pode tocar esse caminho,
+        # não o default .orchestrator/review.json.
+        custom = Path(self.tmp.name) / "custom" / "meu-review.json"
+        custom.parent.mkdir()
+        custom.write_text(json.dumps(VALID), encoding="utf-8")
+        rel = "custom/meu-review.json"
+        result = subprocess.run(
+            [sys.executable, "-m", "orchestrator.review_gate",
+             "--review", rel, "--ci-green", "true",
+             "--head-sha", "b" * 40, "--changed-since-review", rel],
+            cwd=self.tmp.name, capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # diff só no default, com --review customizado: bloqueia
+        result = subprocess.run(
+            [sys.executable, "-m", "orchestrator.review_gate",
+             "--review", rel, "--ci-green", "true",
+             "--head-sha", "b" * 40,
+             "--changed-since-review", ".orchestrator/review.json"],
+            cwd=self.tmp.name, capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)},
+        )
+        self.assertEqual(result.returncode, 1)
 
     def test_missing_head_sha_blocks(self):
         self._write(VALID)
