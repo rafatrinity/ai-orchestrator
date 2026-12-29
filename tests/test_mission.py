@@ -307,6 +307,115 @@ class MissionTest(unittest.TestCase):
             numbers.add(pr["number"])
         self.assertEqual(len(numbers), 50)
 
+    def test_ci_red_clears_pending_author_and_reauthors(self):
+        # REV-011: CI vermelho limpa pending_author; autor é
+        # rechamado com head novo em vez de reaplicar o reprovado.
+        self.runner.create("r11", REPO, 16)
+        result = self.runner.run("r11", max_steps=4)
+        self.assertEqual(result["state"], "CI_PENDING")
+        # Interrupção entre a transição CI_PENDING e a limpeza do
+        # checkpoint: pending_author sobrevive no store.
+        mission = self.store.get_mission("r11")
+        data = mission["data"]
+        data["pending_author"] = {
+            "round": 1, "head_sha": result["head_sha"],
+            "summary": "x", "author_family": result["author_family"],
+            "author_channel": result["author_channel"]}
+        self.store.save_mission("r11", REPO, 16, data, now=1000.0)
+        self.github.check_map[result["head_sha"]] = {"verify": "failure"}
+        result = self.runner.resume("r11")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertIsNone(result["pending_author"])
+        total_author = sum(a.author_calls for a in self.adapters.values())
+        self.assertEqual(total_author, 2)
+
+    def test_interruption_after_raw_review_checkpoint_no_recall(self):
+        # REV-012: checkpoint bruto antes de record_outcome/CI.
+        for step_name in ("review_raw_checkpoint",
+                          "review_outcome_recorded"):
+            with self.subTest(step=step_name):
+                def boom(step, _name=step_name):
+                    if step == _name:
+                        raise RuntimeError("interrompido")
+                self.runner.after_external = boom
+                task = f"r12-{step_name}"
+                self.runner.create(task, REPO, 16)
+                with self.assertRaises(RuntimeError):
+                    self.runner.run(task)
+                self.runner.after_external = None
+                result = self.runner.resume(task)
+                self.assertEqual(result["state"], "READY_TO_MERGE")
+                self.assertIsNone(result["pending_review_raw"])
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 2)  # 1 por missão, sem rechamada
+
+    def test_ci_turns_red_during_review_waits_without_burning_round(self):
+        # REV-013: CI cai durante a chamada do revisor: aguarda com
+        # checkpoint bruto, rodada não incrementa, sem rechamar.
+        github = self.github
+
+        class CiFlips(FakeAgentAdapter):
+            def review(self, ctx):
+                github.check_map[ctx["head_sha"]] = {"verify": "failure"}
+                return super().review(ctx)
+
+        for cid in self.adapters:
+            self.adapters[cid] = CiFlips()
+        self.runner.create("r13", REPO, 16)
+        result = self.runner.run("r13")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertEqual(result["round"], 1)
+        self.assertIsNotNone(result["pending_review_raw"])
+        self.assertIn("CI", result["blocked_reason"])
+        self.github.check_map[result["head_sha"]] = {"verify": "success"}
+        result = self.runner.resume("r13")
+        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["round"], 1)
+        self.assertEqual(result["cost"]["rounds"], 1)
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 1)
+
+    def test_waiting_reviewer_excludes_failed_channel(self):
+        # REV-014: peek do WAITING_REVIEWER exclui canal falho da
+        # rodada; não oscila para IN_REVIEW sem revisor utilizável.
+        for adapter in self.adapters.values():
+            adapter.review_script = [ReviewResult(
+                review={}, outcome="error",
+                actual_requests=1, actual_tokens=1000)]
+        self.runner.create("r14", REPO, 16)
+        result = self.runner.run("r14")
+        self.assertEqual(result["state"], "WAITING_REVIEWER")
+        steps = result["steps"]
+        result = self.runner.resume("r14")
+        self.assertEqual(result["state"], "WAITING_REVIEWER")
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 1)
+
+    def test_same_family_reviewer_reconciles_zero(self):
+        # REV-015: gateway devolvendo família do autor reconcilia a
+        # reserva a zero antes de liberar (nada foi chamado).
+        original = self.gateway.acquire
+
+        def broken_acquire(capability, **kwargs):
+            if kwargs.get("for_review"):
+                kwargs.pop("author_family", None)
+                kwargs["for_review"] = False
+                # Força canal da família do autor.
+                author = self.store.get_mission("r15")["data"]["author_family"]
+                kwargs["exclude_family"] = (
+                    "google" if author == "anthropic" else "anthropic")
+            return original(capability, **kwargs)
+
+        self.gateway.acquire = broken_acquire
+        self.runner.create("r15", REPO, 16)
+        with self.assertRaises(MissionError):
+            self.runner.run("r15")
+        self.gateway.acquire = original
+        result = self.runner.inspect("r15")
+        self.assertEqual(result["cost"]["rounds"], 0)
+        self.assertEqual(result["cost"]["requests"], 1)  # só o autor
+        self.assertEqual(result["cost"]["tokens"], 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

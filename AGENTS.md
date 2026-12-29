@@ -146,15 +146,20 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `READY_TO_MERGE` instruindo merge autorizado — nunca mergeia.
     Efeitos externos são idempotentes por chave determinística
     (branch/marker) e transições por `run_id` de passo; checkpoint
-    do autor é gravado antes dos efeitos e o de review é atômico
-    com gate+rodada no store — retomar após interrupção não
-    rechama adaptador, não recobra orçamento e não duplica
-    PR/comentário. Rodada de review só é consumida em review
+    do autor é gravado antes dos efeitos, o bruto de review logo
+    após a chamada (antes de `record_outcome`/CI) e o de review é
+    atômico com gate+rodada no store — retomar após interrupção
+    não rechama adaptador, não recobra orçamento e não duplica
+    PR/comentário. CI vermelho limpa `pending_author` antes de
+    voltar a `IN_PROGRESS` (head reprovado não reaplica); CI não
+    verde com review em mãos aguarda no checkpoint bruto, sem
+    queimar a rodada. Rodada de review só é consumida em review
     concluído (falha reconcilia `actual_rounds=0`); sem adaptador
-    a reserva reconcilia a zero; exceção do adaptador vira
-    `outcome=error` e o canal não é reselecionado no mesmo
-    papel+rodada. CI é reconsultado no head antes do revisor e
-    antes de fechar o gate. `head_sha` do `inspect` vem só da
+    ou com revisor da família do autor a reserva reconcilia a
+    zero; `WAITING_REVIEWER` exclui canais falhos da rodada;
+    exceção do adaptador vira `outcome=error` e o canal não é
+    reselecionado no mesmo papel+rodada. CI é reconsultado no head
+    antes do revisor e antes de fechar o gate. `head_sha` do `inspect` vem só da
     tarefa no store. Fatia atual é fake
     (`--fake` obrigatório); adaptador real/sandbox é a #4, sem
     fingir proveniência nem autonomia.

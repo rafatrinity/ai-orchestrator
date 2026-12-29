@@ -224,6 +224,7 @@ class MissionRunner:
             "manual_seconds": manual_seconds, "started_at": now,
             "steps": 0, "retryable": False,
             "pending_author": None, "pending_review": None,
+            "pending_review_raw": None,
             "failed_channels": {},
         }
         self.store.save_mission(task_id, repo, issue_number, data, now=now)
@@ -302,7 +303,8 @@ class MissionRunner:
             "review", "gate_reasons", "blocked_reason",
             "next_available_at", "notify_human", "manual_seconds",
             "started_at", "steps", "retryable",
-            "pending_author", "pending_review", "failed_channels")}
+            "pending_author", "pending_review", "pending_review_raw",
+            "failed_channels")}
         data["blocked_reason"] = None
         handler = {
             TaskState.PROPOSED: lambda: self._advance(task_id, data, TaskState.CONSENSUS),
@@ -388,6 +390,9 @@ class MissionRunner:
 
     def _author(self, task_id, data):
         pending = data.get("pending_author")
+        if pending and pending.get("round") != data["round"]:
+            data["pending_author"] = None
+            pending = None
         if pending and pending.get("round") == data["round"]:
             # Checkpoint de autor já pago/chamado: retomar só reaplica
             # efeitos externos idempotentes, sem recobrar/rechamar.
@@ -485,15 +490,29 @@ class MissionRunner:
         green, reason = self._ci_status(data)
         if not green:
             if reason.startswith("CI vermelho"):
+                # REV-011: head reprovado não é checkpoint reaplicável.
+                # Limpar pending_author antes da transição: voltar a
+                # IN_PROGRESS com ele reaplicaria o mesmo head em loop.
+                data["pending_author"] = None
+                self._save(task_id, data)
                 self._transition(task_id, TaskState.IN_PROGRESS)
                 return self._blocked(task_id, data, reason, retryable=True)
             return self._blocked(task_id, data, reason)
+        # Transição CI_PENDING consumiu o checkpoint do autor; se a
+        # limpeza pós-transição foi interrompida, limpa aqui.
+        data["pending_author"] = None
+        self._save(task_id, data)
         self._transition(task_id, TaskState.IN_REVIEW)
         self._save(task_id, data)
         return self.inspect(task_id)
 
     def _waiting_reviewer(self, task_id, data):
-        selection = self.gateway.select_reviewer(data["author_family"])
+        # REV-014: peek exclui os mesmos canais falhos do acquire,
+        # senão WAITING_REVIEWER <-> IN_REVIEW oscila sem progresso.
+        failed = (data.get("failed_channels") or {}).get(
+            f"review:{data['round']}", [])
+        selection = self.gateway.select_reviewer(
+            data["author_family"], exclude_channel_ids=set(failed))
         if not selection.available:
             return self._blocked(task_id, data, selection.reason,
                                  selection.next_available_at)
@@ -517,6 +536,11 @@ class MissionRunner:
         pending = data.get("pending_review")
         if pending and pending.get("round") == data["round"]:
             return self._apply_review_checkpoint(task_id, data, pending)
+        raw = data.get("pending_review_raw")
+        if raw and raw.get("round") == data["round"]:
+            return self._process_review_raw(task_id, data, raw)
+        if raw:
+            data["pending_review_raw"] = None
         if data["round"] > self.profile.max_review_rounds:
             self._transition(task_id, TaskState.ESCALATED)
             return self._blocked(task_id, data, "teto de rodadas atingido",
@@ -537,6 +561,12 @@ class MissionRunner:
                                  selection.next_available_at)
         channel = selection.channel
         if channel.family == data["author_family"]:
+            # REV-015: ramo impossível do gateway não pode cobrar a
+            # reserva — reconcilia a zero antes de liberar, como
+            # no ramo sem adaptador (REV-002).
+            self.gateway.reconcile_budget(
+                selection.lease_id, actual_rounds=0, actual_requests=0,
+                actual_tokens=0)
             self.gateway.release(selection.lease_id)
             raise MissionError("gateway devolveu revisor da família do autor")
         adapter = self.adapters.get(channel.channel_id)
@@ -551,46 +581,113 @@ class MissionRunner:
         except Exception as exc:  # adaptador fora do contrato
             return self._adapter_error(
                 task_id, data, selection, channel, "revisor", exc)
-        # REV-001: rodada só consumida em review concluído; falha
-        # (quota/auth/error/timeout) reconcilia actual_rounds=0.
-        self.gateway.record_outcome(
-            channel.channel_id, result.outcome, lease_id=selection.lease_id,
-            retry_after_seconds=result.retry_after_seconds,
-            actual_rounds=1 if result.outcome == "success" else 0,
-            actual_requests=result.actual_requests,
-            actual_tokens=result.actual_tokens)
-        if result.outcome == "auth":
-            self._transition(task_id, TaskState.WAITING_AUTH)
-            return self._blocked(task_id, data,
-                                 "canal do revisor DEGRADED_AUTH", notify=True)
-        if result.outcome != "success":
-            if result.outcome in ("error", "timeout"):
-                self._mark_failed(data, "review", channel.channel_id)
+        # REV-012: checkpoint bruto ANTES de record_outcome e da
+        # reconsulta de CI. Interromper depois da chamada paga e
+        # retomar reaplica o resultado sem rechamar/recobrar.
+        raw = {"round": data["round"], "head_sha": data["head_sha"],
+               "channel_id": channel.channel_id,
+               "reviewer_family": channel.family,
+               "lease_id": selection.lease_id,
+               "outcome": result.outcome,
+               "retry_after_seconds": result.retry_after_seconds,
+               "actual_requests": result.actual_requests,
+               "actual_tokens": result.actual_tokens,
+               "review": result.review, "outcome_recorded": False}
+        data["pending_review_raw"] = raw
+        self._save(task_id, data)
+        if self.after_external:
+            self.after_external("review_raw_checkpoint")
+        return self._process_review_raw(task_id, data, raw)
+
+    def _record_review_outcome(self, task_id, data, raw):
+        if raw.get("outcome_recorded"):
+            return
+        actual_rounds = 1 if raw["outcome"] == "success" else 0
+        try:
+            # REV-001: rodada só consumida em review concluído;
+            # falha reconcilia actual_rounds=0.
+            self.gateway.record_outcome(
+                raw["channel_id"], raw["outcome"],
+                lease_id=raw["lease_id"],
+                retry_after_seconds=raw.get("retry_after_seconds"),
+                actual_rounds=actual_rounds,
+                actual_requests=raw["actual_requests"],
+                actual_tokens=raw["actual_tokens"])
+        except GatewayError as exc:
+            msg = str(exc)
+            if "lease inexistente" in msg:
+                # Já registrado antes de uma interrupção entre o
+                # record_outcome e a marca no checkpoint bruto.
+                pass
+            elif "expirada" in msg:
+                # Lease venceu esperando CI/retomada: reconcilia o
+                # orçamento ao efetivo e libera; o resultado bruto
+                # continua válido sem rechamar o revisor.
+                self.gateway.reconcile_budget(
+                    raw["lease_id"], actual_rounds=actual_rounds,
+                    actual_requests=raw["actual_requests"],
+                    actual_tokens=raw["actual_tokens"])
+                self.gateway.release(raw["lease_id"])
+            else:
+                raise
+        raw["outcome_recorded"] = True
+        data["pending_review_raw"] = raw
+        self._save(task_id, data)
+        if self.after_external:
+            self.after_external("review_outcome_recorded")
+
+    def _process_review_raw(self, task_id, data, raw):
+        if raw["outcome"] != "success":
+            self._record_review_outcome(task_id, data, raw)
+            data["pending_review_raw"] = None
+            if raw["outcome"] == "auth":
+                self._save(task_id, data)
+                self._transition(task_id, TaskState.WAITING_AUTH)
+                return self._blocked(
+                    task_id, data, "canal do revisor DEGRADED_AUTH",
+                    notify=True)
+            if raw["outcome"] in ("error", "timeout"):
+                self._mark_failed(data, "review", raw["channel_id"])
             return self._blocked(
                 task_id, data,
-                f"revisor outcome={result.outcome}; reroteando/cooldown",
+                f"revisor outcome={raw['outcome']}; reroteando/cooldown",
                 retryable=True)
-        review = result.review
+        review = raw["review"]
         errors = validate_review(review)
         if errors or review.get("author_family") != data["author_family"] \
-                or review.get("reviewer_family") != channel.family \
+                or review.get("reviewer_family") != raw["reviewer_family"] \
                 or review.get("head_sha") != data["head_sha"] \
                 or review.get("round") != data["round"]:
+            self._record_review_outcome(task_id, data, raw)
+            data["pending_review_raw"] = None
+            self._save(task_id, data)
             self._transition(task_id, TaskState.ESCALATED)
             return self._blocked(
                 task_id, data,
                 f"review fora do contrato: {errors or review}", notify=True)
+        # REV-013: CI não verde aguarda com o checkpoint bruto —
+        # sem record_outcome, sem gate e sem queimar a rodada.
         green, reason = self._ci_status(data)
+        if not green:
+            return self._blocked(
+                task_id, data,
+                f"review aguardando CI verde atual: {reason}")
+        self._record_review_outcome(task_id, data, raw)
+        green, reason = self._ci_status(data)
+        if not green:
+            return self._blocked(
+                task_id, data,
+                f"review aguardando CI verde atual: {reason}")
         gate = evaluate_gate(review, ci_green=green)
         pending = {"round": data["round"], "head_sha": data["head_sha"],
                    "review": review, "gate_allowed": gate.allowed,
                    "gate_reasons": list(gate.reasons),
-                   "reviewer_family": channel.family,
-                   "reviewer_channel": channel.channel_id}
-        data.update(reviewer_family=channel.family,
-                    reviewer_channel=channel.channel_id, review=review,
+                   "reviewer_family": raw["reviewer_family"],
+                   "reviewer_channel": raw["channel_id"]}
+        data.update(reviewer_family=raw["reviewer_family"],
+                    reviewer_channel=raw["channel_id"], review=review,
                     gate_reasons=list(gate.reasons),
-                    pending_review=pending)
+                    pending_review=pending, pending_review_raw=None)
         data["steps"] = data.get("steps", 0) + 1
         # REV-004: checkpoint + gate + rodada numa transação só,
         # antes do comentário externo e da transição.
@@ -606,7 +703,9 @@ class MissionRunner:
         # REV-005: mesmo com checkpoint, gate só fecha com CI verde
         # reconsultado agora no head exato.
         green, reason = self._ci_status(data)
-        if pending.get("gate_allowed") and not green:
+        if not green:
+            # REV-013: CI não verde aguarda — não comenta, não
+            # transiciona e não incrementa/queima a rodada.
             return self._blocked(
                 task_id, data,
                 f"checkpoint aguardando CI verde atual: {reason}")
@@ -622,6 +721,7 @@ class MissionRunner:
         if pending["gate_allowed"]:
             self._transition(task_id, TaskState.READY_TO_MERGE)
             data["pending_review"] = None
+            data["pending_review_raw"] = None
             data["blocked_reason"] = (
                 "gate fechado; merge exige autorização humana "
                 "(sem merge autônomo nesta fatia)")
@@ -630,6 +730,7 @@ class MissionRunner:
             self._transition(task_id, TaskState.ACTION_REQUIRED)
             data["round"] += 1
             data["pending_review"] = None
+            data["pending_review_raw"] = None
             self._save(task_id, data)
         return self.inspect(task_id)
 

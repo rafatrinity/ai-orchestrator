@@ -76,8 +76,9 @@ issue → autor (gateway) → branch/PR idempotentes → CI no head →
 revisor de família distinta → review estruturado → gate, terminando
 em `READY_TO_MERGE` **sem merge** (merge segue exigindo autorização
 humana). Estado da missão persiste no store (schema v5);
-checkpoints de autor (antes dos efeitos externos) e de review
-(atômico com gate+rodada) fazem retomar após interrupção sem
+checkpoints de autor (antes dos efeitos externos), bruto de
+review (antes de outcome/CI) e de review (atômico com
+gate+rodada) fazem retomar após interrupção sem
 rechamar adaptador, recobrar orçamento ou duplicar PR/comentário.
 CI é reconsultado no head antes do revisor e do gate; rodada de
 review só conta quando o review conclui. Custo por missão (rodadas,

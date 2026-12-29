@@ -661,6 +661,7 @@ class ProviderGateway:
         capability: str,
         *,
         exclude_family: str | None = None,
+        exclude_channel_ids: frozenset[str] | set[str] | None = None,
         now: float | None = None,
     ) -> Selection:
         """Peek de seleção (sem lease, sem consumo)."""
@@ -672,7 +673,10 @@ class ProviderGateway:
             except ValueError as exc:
                 raise GatewayError(str(exc)) from None
         return self._selection(
-            _capability(capability), exclude, ts, for_review=False
+            _capability(capability), exclude, ts, for_review=False,
+            exclude_channel_ids=frozenset(
+                _nonempty(c, field="exclude_channel_ids")
+                for c in (exclude_channel_ids or ())),
         )
 
     def select_reviewer(
@@ -680,6 +684,7 @@ class ProviderGateway:
         author_family: str,
         *,
         capability: str = "review",
+        exclude_channel_ids: frozenset[str] | set[str] | None = None,
         now: float | None = None,
     ) -> Selection:
         """Peek de revisor: família distinta ou WAITING_REVIEWER."""
@@ -689,7 +694,10 @@ class ProviderGateway:
         except ValueError as exc:
             raise GatewayError(str(exc)) from None
         return self._selection(
-            _capability(capability), author, ts, for_review=True
+            _capability(capability), author, ts, for_review=True,
+            exclude_channel_ids=frozenset(
+                _nonempty(c, field="exclude_channel_ids")
+                for c in (exclude_channel_ids or ())),
         )
 
     def acquire(
