@@ -74,8 +74,10 @@ da chamada; `head_sha` é sempre SHA completo de 40 hex.
 (criar/retomar/inspecionar), cliente GitHub injetável e loop
 issue → autor (gateway) → branch/PR idempotentes → CI no head →
 revisor de família distinta → review estruturado → gate. Canal
-fake nunca fecha o gate (#30, identidade de execução do
-adaptador — fake sob canal real continua fake): simulação
+fake nunca fecha o gate (#30, identidade de execução pelo
+registro confiável do núcleo — só adaptador real concreto, tipo
+exato; atributo autodeclarado e subclasse do fake não bastam):
+simulação
 aprovada escala para
 humano com motivo explícito e custo fake marcado à parte no
 `inspect`; `READY_TO_MERGE` exige autor e revisor reais, sempre

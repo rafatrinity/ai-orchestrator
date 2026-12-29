@@ -786,9 +786,12 @@ def _retry_after(headers: dict[str, str], payload: dict) -> float | None:
 
 @dataclass
 class GeminiAdapter:
-    """Autor/revisor Gemini API com auto-verificação registrada."""
+    """Autor/revisor Gemini API com auto-verificação registrada.
 
-    execution_identity = "real"
+    Implementação real concreta do registro confiável do núcleo
+    (``mission._real_adapter_types``); identidade não é atributo
+    autodeclarado.
+    """
 
     repo_path: Path
     profile: Profile

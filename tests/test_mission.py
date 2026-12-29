@@ -1,13 +1,16 @@
 """Walking skeleton fake ponta a ponta (issue #16)."""
 
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from orchestrator.harness import GeminiAdapter
 from orchestrator.mission import (
     AuthorResult, FakeAgentAdapter, FakeGitHubClient, MissionError,
-    MissionRunner, ReviewResult, main,
+    MissionRunner, ReviewResult, _is_simulated_execution, main,
 )
 from orchestrator.profile import load_profile
 from orchestrator.providers import ProviderGateway
@@ -471,10 +474,21 @@ class MissionTest(unittest.TestCase):
         self.assertEqual(result["cost"]["fake_tokens"], 1000)
 
 
-class _RealIdentityAdapter(FakeAgentAdapter):
-    """Stub com identidade de execução real (ex.: GeminiAdapter)."""
+class _FakeDeclaringReal(FakeAgentAdapter):
+    """REV-001 rodada 2: subclasse do fake autodeclarando "real"."""
 
     execution_identity = "real"
+
+
+class _GeminiSubclass(GeminiAdapter):
+    """Subclasse de adaptador real também não é o tipo concreto."""
+
+    execution_identity = "real"
+
+
+def _payload(text):
+    return {"candidates": [{"content": {"parts": [{"text": text}]}}],
+            "usageMetadata": {"totalTokenCount": 42}}
 
 
 class PreMissionGateTest(unittest.TestCase):
@@ -483,8 +497,44 @@ class PreMissionGateTest(unittest.TestCase):
     setUp = MissionTest.setUp
     tearDown = MissionTest.tearDown
 
+    def _repo(self):
+        repo = Path(self.tmp.name) / "repo"
+        if not repo.exists():
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "hello.py").write_text("VALUE = 1\n")
+            verify = repo / "scripts" / "verify.sh"
+            verify.write_text("#!/usr/bin/env bash\necho ok\n")
+            verify.chmod(0o755)
+            env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+                   "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_COMMITTER_EMAIL": "t@t"}
+            subprocess.run(["git", "-C", str(repo), "init", "-q"],
+                           check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "-A"],
+                           check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-qm",
+                            "base"], check=True, env=env)
+        return repo
+
+    def _real_adapter(self, review_items=None):
+        # Implementação real concreta do registro (GeminiAdapter,
+        # tipo exato); transporte injetado só evita rede no teste.
+        def transport(model, prompt, max_output_tokens):
+            if "revisor adversarial" in prompt:
+                text = json.dumps({
+                    "verdict": "APPROVED", "docs_sync": "SYNCED",
+                    "items": review_items or []})
+            else:
+                text = json.dumps({
+                    "summary": "real",
+                    "files": {"hello.py": "VALUE = 2\n"},
+                    "risks": []})
+            return 200, _payload(text), {}
+        return GeminiAdapter(repo_path=self._repo(),
+                             profile=self.profile, transport=transport)
+
     def _real_runner(self, *, verifier=None, changed=None,
-                     fake_under_real=False):
+                     fake_under_real=False, review_items=None):
         self.gateway.register_channel(
             "gemini-api", provider="gemini", model="gemini-4-hydrogen",
             channel="api", family="google",
@@ -496,17 +546,38 @@ class PreMissionGateTest(unittest.TestCase):
             now=1000.0)
         self.gateway.set_disabled("fake-google", True, now=1000.0)
         self.gateway.set_disabled("fake-anthropic", True, now=1000.0)
-        # Adaptador com identidade de execução real (como
-        # GeminiAdapter); fake_under_real reproduz REV-001.
-        adapter_cls = FakeAgentAdapter if fake_under_real else \
-            _RealIdentityAdapter
-        self.adapters["gemini-api"] = adapter_cls()
-        self.adapters["groq-gpt-oss"] = adapter_cls()
+        if fake_under_real:
+            # REV-001: subclasse do fake autodeclarando "real" sob
+            # canal gemini/groq — atributo não basta.
+            self.adapters["gemini-api"] = _FakeDeclaringReal()
+            self.adapters["groq-gpt-oss"] = _FakeDeclaringReal()
+        else:
+            self.adapters["gemini-api"] = self._real_adapter()
+            self.adapters["groq-gpt-oss"] = self._real_adapter(
+                review_items=review_items)
         self.github.changed = changed if changed is not None else []
         return MissionRunner(
             self.store, self.gateway, self.github, self.adapters,
             self.profile, clock=lambda: 1000.0,
             evidence_verifier=verifier)
+
+    def test_real_adapter_registry_exact_type_only(self):
+        channel = self.gateway.get_channel("fake-google", now=1000.0)
+        real_channel = type("C", (), {
+            "provider": "gemini", "model": "gemini-4-hydrogen",
+            "channel_id": "gemini-api"})()
+        self.assertFalse(_is_simulated_execution(
+            real_channel, self._real_adapter()))
+        # Subclasse do fake declarando "real": simulada.
+        self.assertTrue(_is_simulated_execution(
+            real_channel, _FakeDeclaringReal()))
+        # Subclasse do adaptador real: tipo não é o concreto.
+        self.assertTrue(_is_simulated_execution(
+            real_channel, _GeminiSubclass(
+                repo_path=self._repo(), profile=self.profile)))
+        # Canal fake simula até adaptador real concreto.
+        self.assertTrue(_is_simulated_execution(
+            channel, self._real_adapter()))
 
     def test_real_channels_can_reach_ready_to_merge(self):
         runner = self._real_runner()
@@ -518,7 +589,6 @@ class PreMissionGateTest(unittest.TestCase):
         self.assertEqual(result["cost"]["fake_requests"], 0)
 
     def test_fake_under_real_identity_never_ready(self):
-        # REV-001: FakeAgentAdapter sob canal gemini/groq real.
         runner = self._real_runner(fake_under_real=True)
         runner.create("fake-real", REPO, 16)
         result = runner.run("fake-real")
@@ -554,25 +624,15 @@ class PreMissionGateTest(unittest.TestCase):
     def test_evidence_false_blocks_real_mission_gate(self):
         # Review APPROVED com FIXED_IN_PR inexistente + docs_sync
         # SYNCED sem docs no diff: evidência bloqueia igual ao CLI.
-        head = "b" * 40
-        review = {
-            "verdict": "APPROVED", "author_family": "google",
-            "reviewer_family": "openai", "round": 1,
-            "docs_sync": "SYNCED", "head_sha": head,
-            "items": [{
+        runner = self._real_runner(
+            changed=["orchestrator/mission.py"],
+            review_items=[{
                 "id": "REV-001", "severity": "BLOCKER",
                 "category": "x", "location": "x",
                 "description": "x", "suggested_fix": "x",
                 "disposition": "FIXED_IN_PR",
                 "commit_sha": "c" * 40,
-            }],
-        }
-        runner = self._real_runner(
-            changed=["orchestrator/mission.py"])
-        self.adapters["gemini-api"].author_script = [AuthorResult(
-            head_sha=head, summary="real")]
-        self.adapters["groq-gpt-oss"].review_script = [
-            ReviewResult(review=review)]
+            }])
         runner.create("ev1", REPO, 16)
         result = runner.run("ev1", max_steps=6)
         self.assertNotEqual(result["state"], "READY_TO_MERGE", result)
@@ -581,12 +641,8 @@ class PreMissionGateTest(unittest.TestCase):
         self.assertIn("docs_sync", reasons)
 
     def test_evidence_true_allows_real_mission_gate(self):
-        head = "b" * 40
-        self.github.check_map = {head: {"verify": "success"}}
         runner = self._real_runner(
             changed=["orchestrator/mission.py", "README.md"])
-        self.adapters["gemini-api"].author_script = [AuthorResult(
-            head_sha=head, summary="real")]
         runner.create("ev2", REPO, 16)
         result = runner.run("ev2")
         self.assertEqual(result["state"], "READY_TO_MERGE", result)

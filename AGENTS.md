@@ -254,9 +254,12 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
 
 18. **Trava fake + evidência na missão + CI allowlist (issues
     #30/#31, review geral 2).** Execução simulada nunca fecha
-    gate — identidade é de quem executou (`execution_identity` do
-    adaptador; fake sob canal real continua fake, desconhecido é
-    simulado) somada ao canal fake registrado: autor ou
+    gate — identidade é de quem executou, pelo registro confiável
+    do núcleo (`mission._real_adapter_types`: só classe concreta
+    listada, tipo exato — atributo autodeclarado não basta,
+    subclasse do fake ou de adaptador real e desconhecido são
+    simulados; fake sob canal real continua fake) somada ao
+    canal fake registrado: autor ou
     revisor fake com `APPROVED` escala para humano com motivo
     explícito — `READY_TO_MERGE` exige autor e revisor reais de
     famílias distintas. Custo de canal fake é marcado à parte no

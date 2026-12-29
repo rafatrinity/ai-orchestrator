@@ -52,18 +52,31 @@ def _is_fake_channel(channel: Any) -> bool:
             or model.endswith("-fake"))
 
 
+def _real_adapter_types() -> tuple[type, ...]:
+    """Registro confiável do núcleo: implementações reais concretas.
+
+    REV-001 rodada 2: atributo autodeclarado
+    (``execution_identity="real"``) não prova nada — subclasse do
+    fake declarava e fechava o gate. Real é só a classe concreta
+    listada aqui, por tipo exato: subclasse (do fake ou até de um
+    adaptador real), duck-typing e desconhecido são simulados,
+    fail-closed. Adaptador real novo entra nesta lista em PR
+    revisável do núcleo, nunca por declaração do próprio objeto.
+    Import tardio: harness importa mission (AuthorResult).
+    """
+    from .harness import GeminiAdapter
+    return (GeminiAdapter,)
+
+
 def _is_simulated_execution(channel: Any, adapter: Any) -> bool:
     """Identidade de execução: quem executou, não o nome do canal.
 
-    REV-001 rodada 1: FakeAgentAdapter registrado sob identidade
-    real (gemini-api/groq) fechava o gate. Simulado se o canal é
-    fake OU o adaptador que executou não declara identidade real
-    (FakeAgentAdapter="simulated"; desconhecido/sem declaração =
-    simulado, fail-closed). Só adaptador real do núcleo declara
-    "real" (GeminiAdapter).
+    Simulado se o canal é fake OU o adaptador que executou não é
+    implementação real concreta do registro do núcleo
+    (``_real_adapter_types``, tipo exato).
     """
     return _is_fake_channel(channel) or \
-        getattr(adapter, "execution_identity", None) != "real"
+        type(adapter) not in _real_adapter_types()
 
 
 class _ClientEvidenceVerifier:
@@ -142,10 +155,8 @@ class GitHubClient(Protocol):
 
 
 class AgentAdapter(Protocol):
-    # "real" só em adaptador que chama provedor de verdade;
-    # ausência/simulated nunca fecha gate (#30).
-    execution_identity: str
-
+    # Sem atributo de identidade: real/simulated vem do registro
+    # confiável do núcleo (_real_adapter_types), nunca do objeto.
     def author(self, ctx: dict[str, Any]) -> AuthorResult: ...
     def review(self, ctx: dict[str, Any]) -> ReviewResult: ...
 
@@ -235,8 +246,6 @@ class FakeGitHubClient:
 
 class FakeAgentAdapter:
     """Autor/revisor determinísticos; roteiro opcional por papel."""
-
-    execution_identity = "simulated"
 
     def __init__(self, *, author_script: list[AuthorResult] | None = None,
                  review_script: list[ReviewResult] | None = None,
