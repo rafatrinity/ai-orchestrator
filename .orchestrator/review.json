@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 4,
+  "round": 5,
   "docs_sync": "SYNCED",
-  "head_sha": "e5c6163b631ffbbed727485fae97443d64bfba6f",
+  "head_sha": "fe1a6558f959a5360a7f2067a587896df4af92f2",
   "items": [
     {
       "id": "REV-001",
@@ -115,6 +115,36 @@
       "suggested_fix": "reserva não reconciliada migra authorized_calls=1",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "e5c6163b631ffbbed727485fae97443d64bfba6f"
+    },
+    {
+      "id": "REV-012",
+      "severity": "BLOCKER",
+      "category": "harness",
+      "location": "orchestrator/harness.py Sandbox.run_verify/_storage_usage/search_text",
+      "description": "B1 /work sem quota rigida: watchdog poll perdia p/ escrita concorrente",
+      "suggested_fix": "/work+/tmp subdirs do mesmo tmpfs size+nr_inodes via unshare; ENOSPC kernel; sync-back limitado",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "fe1a6558f959a5360a7f2067a587896df4af92f2"
+    },
+    {
+      "id": "REV-013",
+      "severity": "BLOCKER",
+      "category": "harness",
+      "location": "orchestrator/harness.py Sandbox.run_verify/_storage_usage/search_text",
+      "description": "B2 scanner inodes materializava paths em memoria",
+      "suggested_fix": "traversal incremental scandir com teto de visitas/stack em storage e search_text",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "fe1a6558f959a5360a7f2067a587896df4af92f2"
+    },
+    {
+      "id": "REV-014",
+      "severity": "BLOCKER",
+      "category": "harness",
+      "location": "orchestrator/harness.py Sandbox.run_verify/_storage_usage/search_text",
+      "description": "B3 cleanup info-fd pos-Popen nao garantido",
+      "suggested_fix": "try/finally pos-Popen mata grupo+namespace, espera wrapper, fecha fds",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "fe1a6558f959a5360a7f2067a587896df4af92f2"
     }
   ]
 }
