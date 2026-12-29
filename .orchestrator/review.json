@@ -2,27 +2,39 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 1,
+  "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "99b0f5fed65a41b62c9716ac4944d71818d9e216",
+  "head_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/harness.py governança/sync-back/git",
-      "description": "issue #32 aguardando revisão cruzada rodada 1: deny verify.sh/pyproject/.orchestrator, sync-back valida governança, git plumbing sem hooks/filtros",
-      "suggested_fix": "revisor de família distinta procurar fuga de governança, sync-back e execução de hook/filtro; corrigir blockers no mesmo PR",
-      "disposition": "PENDING"
+      "location": "orchestrator/harness.py sync-back",
+      "description": "sync-back escrevia através de symlink do destino no host",
+      "suggested_fix": "nunca seguir symlink do destino (remover/recriar, O_NOFOLLOW); snapshot inclui symlink de diretório de governança; teste adversarial atalho->AGENTS.md e cfg->scripts/verify.sh substituídos no sandbox",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8"
     },
     {
       "id": "REV-002",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py + store.py integridade",
-      "description": "issue #33 aguardando revisão cruzada rodada 1: get_issue fail-closed, base_sha remota sem copytree, lock/fencing por missão",
-      "suggested_fix": "revisor de família distinta procurar degradação silenciosa, base movida e escrita de executor obsoleto; corrigir blockers no mesmo PR",
-      "disposition": "PENDING"
+      "location": "orchestrator/mission.py lock",
+      "description": "lock sem renovação durante chamada longa: TTL vencia, takeover e dois executores produziam efeitos",
+      "suggested_fix": "heartbeat de renovação (store próprio na thread), takeover detectado recusa escrita/efeito, fence antes de cada efeito externo; testes heartbeat e takeover no meio do autor sem PR/comentário",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8"
+    },
+    {
+      "id": "REV-003",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py + github_client.py base_sha",
+      "description": "TOCTOU: base movia entre conferir e abrir PR/comentar/transicionar",
+      "suggested_fix": "base+fence antes/depois de cada efeito, base_sha capturado no PR conferido contra o fixado, recheck após evidência/comentário antes de checkpoint/transição; testes base movendo na abertura do PR e no comentário de review",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8"
     }
   ]
 }
