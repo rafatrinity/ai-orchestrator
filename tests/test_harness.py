@@ -811,6 +811,30 @@ class GovernanceIntegrityTest(unittest.TestCase):
                              "hack\n")
             self.assertFalse((box.worktree / "cfg").is_symlink())
 
+    def test_sync_back_parent_symlink_never_writes_through(self):
+        # REV-004 rodada 3 (symlink de pai): pai -> scripts na
+        # base; verify substitui o pai por diretório real com
+        # verify.sh adulterado dentro. Sync-back não pode
+        # escrever através do pai symlink do destino no host —
+        # scripts/verify.sh real fica intacto e pai vira dir.
+        (self.repo / "pai").symlink_to("scripts")
+        commit_all(self.repo, "pai symlink")
+        profile = load_profile(ROOT / "orchestrator.yml")
+        object.__setattr__(
+            profile, "verify_command",
+            "rm pai; mkdir pai; echo hack > pai/verify.sh; echo ok")
+        with Sandbox(self.repo, profile,
+                     base_sha=head(self.repo)) as box:
+            result = box.run_verify()
+            self.assertEqual(result["exit_code"], 0, result["log_tail"])
+            self.assertIn(
+                "import hello",
+                (box.worktree / "scripts" / "verify.sh").read_text())
+            self.assertFalse((box.worktree / "pai").is_symlink())
+            self.assertEqual(
+                (box.worktree / "pai" / "verify.sh").read_text(),
+                "hack\n")
+
     def test_base_sha_required_no_copytree_fallback(self):
         with self.assertRaises(HarnessError):
             with Sandbox(self.repo, self.profile, base_sha="0" * 40):

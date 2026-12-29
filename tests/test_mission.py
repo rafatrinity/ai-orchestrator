@@ -887,3 +887,34 @@ class MissionLeaseBaseRaceTest(unittest.TestCase):
         result = self.runner.resume("bc2")
         self.assertEqual(result["state"], "IN_REVIEW")
         self.assertIn("base main moveu", result["blocked_reason"])
+
+    def test_base_moves_during_ci_check_no_review_comment(self):
+        # REV-004 rodada 3: base move DURANTE o _ci_status do
+        # checkpoint (depois da conferência inicial, antes do
+        # comment_once). Determinístico: só move quando já existe
+        # pending_review gravado — ou seja, na reconsulta de CI
+        # do _apply_review_checkpoint, a última antes do efeito.
+        self.runner.create("bc3", REPO, 16)
+        result = self.runner.run("bc3", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        original = self.github.checks
+        moved = {"done": False}
+
+        def moving_checks(repo, head_sha):
+            out = original(repo, head_sha)
+            data = self.store.get_mission("bc3")["data"]
+            if data.get("pending_review") and not moved["done"]:
+                moved["done"] = True
+                self.github.branch_shas[(repo, "main")] = "d" * 40
+            return out
+
+        self.github.checks = moving_checks
+        result = self.runner.resume("bc3")
+        self.assertTrue(moved["done"])
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        # Nenhum comentário de review sobre base movida.
+        self.assertFalse(any(
+            ":review:" in marker
+            for (_repo, _number, marker) in self.github.comments))

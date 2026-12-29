@@ -1221,6 +1221,12 @@ class MissionRunner:
             return self._blocked(
                 task_id, data,
                 f"checkpoint aguardando CI verde atual: {reason}")
+        # REV-004: _ci_status é chamada de rede; base que moveu
+        # durante ela não recebe comentário de review sobre diff
+        # velho — reconferir depois do CI, antes do comment_once.
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         review = pending["review"]
         self._assert_fence(task_id)
         self.github.comment_once(

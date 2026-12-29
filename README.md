@@ -135,7 +135,8 @@ descendente sobrevive ao verify — e quota agregada RÍGIDA de
 armazenamento/inodes: `/work` + `/tmp` subdirs do mesmo tmpfs
 `size=` + `nr_inodes=` via unshare, ENOSPC no kernel sem janela
 de poll, sync-back limitado pela quota, com guard de
-governança e sem escrever através de symlink do destino —
+governança e sem escrever através de symlink do destino ou
+de pai —
 verify que toca governança não sincroniza nada de volta);
 worktree nasce `--no-checkout` da `base_sha` fixada da
 missão, populado e commitado por plumbing git sem hooks/filtros
@@ -170,8 +171,10 @@ allowlist — só `success`; `neutral`/`skipped`/desconhecido
 bloqueiam (#30/#31). Integridade pré-missão (#33): issue
 completa ou nada (`get_issue` fail-closed antes de adquirir
 canal), `base_sha` remota fixada na criação, reconferida antes
-e depois de cada efeito externo e contra o `base_sha` do PR
-(base movida no meio bloqueia, sem transição), lock por missão
+e depois de cada efeito externo — inclusive após a reconsulta
+de CI do checkpoint, antes do comentário de review — e contra
+o `base_sha` do PR (base movida no meio bloqueia, sem
+comentário nem transição), lock por missão
 com fencing token monotônico e heartbeat de renovação durante
 chamada longa (dois executores não executam; takeover/escrita
 obsoleta é recusado antes do efeito seguinte). Revisor ainda fake trava o gate: a
