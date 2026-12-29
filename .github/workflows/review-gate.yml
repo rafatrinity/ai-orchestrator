@@ -1,0 +1,38 @@
+name: review-gate
+
+# Check do gate de merge (issue #2). Ainda NÃO é required no ruleset:
+# torná-lo obrigatório é decisão posterior registrada na issue.
+# Fail-closed: sem .orchestrator/review.json válido e aprovado, falha.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check pyyaml
+      - name: Verify
+        run: ./scripts/verify.sh
+
+  review-gate:
+    # Só roda com o verify verde no mesmo SHA: é isso que autoriza
+    # passar --ci-green true ao CLI. Verify vermelho => job pulado,
+    # nunca gate liberado.
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Review gate
+        run: python -m orchestrator.review_gate --review .orchestrator/review.json --ci-green true

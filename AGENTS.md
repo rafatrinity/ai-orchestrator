@@ -36,6 +36,20 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
 7. **Auto-verificação não substitui revisão.** O agente de API roda
    1–2 rodadas de auto-verificação com ferramentas reais antes de
    entregar; isso é controle de qualidade do autor, não revisão.
+8. **Contrato do `review-gate`.** Todo PR carrega
+   `.orchestrator/review.json` na branch com o review estruturado
+   mais recente (schema de `orchestrator/review.py`). Antes da
+   revisão cruzada, o arquivo declara honestamente o veredito
+   pendente (ex.: `CHANGES_REQUESTED`, itens vazios) e o check
+   `review-gate` fica vermelho — fail-closed, sem exceção para
+   arquivo ausente. Após o veredito, o arquivo é atualizado com o
+   resultado real e as dispositions; só então o check fecha. O
+   workflow ainda não é required no ruleset (decisão registrada na
+   issue #2).
+9. **Guard gate↔transições.** No store, entrar em `READY_TO_MERGE`
+   ou `MERGED` exige `GateResult.allowed is True` registrado para o
+   SHA exato do head; `RETEST → IN_REVIEW` só sem novo commit (head
+   conhecido e igual ao registrado), senão volta por `CI_PENDING`.
 
 ## Autonomia e merge (estado atual)
 
