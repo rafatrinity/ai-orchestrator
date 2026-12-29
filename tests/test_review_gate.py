@@ -84,12 +84,60 @@ class ValidateReviewTest(unittest.TestCase):
         item["issue_number"] = 42
         self.assertEqual(validate_review(review), [])
 
-    def test_rejected_requires_rationale(self):
+    def test_rejected_requires_rationale_and_agreement_or_arbitration(self):
         review = valid_review()
-        review["items"][0]["disposition"] = "REJECTED_WITH_RATIONALE"
+        item = review["items"][0]
+        item["disposition"] = "REJECTED_WITH_RATIONALE"
         self.assertTrue(validate_review(review))
-        review["items"][0]["rationale"] = "arbitragem: critério X atendido"
+        # Justificativa sozinha não fecha: falta concordância/arbitragem.
+        item["rationale"] = "critério X já atendido"
+        errors = validate_review(review)
+        self.assertTrue(any("reviewer_agreed" in e for e in errors))
+        item["reviewer_agreed"] = False
+        self.assertTrue(validate_review(review))
+        item["reviewer_agreed"] = "true"  # string não é True
+        self.assertTrue(validate_review(review))
+        item["arbitration_ref"] = "  "
+        self.assertTrue(validate_review(review))
+        item["arbitration_ref"] = "ADR 0001, arbitragem rodada 2"
         self.assertEqual(validate_review(review), [])
+        del item["arbitration_ref"]
+        item["reviewer_agreed"] = True
+        self.assertEqual(validate_review(review), [])
+
+    def test_trailing_newline_does_not_bypass_id_or_sha(self):
+        review = valid_review()
+        review["items"][0]["id"] = "REV-001\n"
+        self.assertTrue(any("REV-XXX" in e for e in validate_review(review)))
+        review = valid_review()
+        review["items"][0]["commit_sha"] = "abc1234\n"
+        self.assertTrue(any("commit_sha" in e for e in validate_review(review)))
+        # Duplicidade disfarçada com whitespace não passa como id novo.
+        review = valid_review()
+        twin = copy.deepcopy(review["items"][0])
+        twin["id"] = "REV-001\n"
+        review["items"].append(twin)
+        self.assertTrue(validate_review(review))
+        twin["id"] = " REV-001"
+        self.assertTrue(validate_review(review))
+
+    def test_unhashable_values_are_schema_errors_not_type_errors(self):
+        for field, bad in (
+            ("verdict", []),
+            ("docs_sync", {}),
+        ):
+            review = valid_review()
+            review[field] = bad
+            self.assertTrue(validate_review(review), field)
+            self.assertFalse(evaluate_gate(review, ci_green=True).allowed)
+        for field, bad in (
+            ("severity", []),
+            ("disposition", {}),
+        ):
+            review = valid_review()
+            review["items"][0][field] = bad
+            self.assertTrue(validate_review(review), field)
+            self.assertFalse(evaluate_gate(review, ci_green=True).allowed)
 
     def test_unknown_disposition_and_severity(self):
         review = valid_review()
@@ -129,9 +177,14 @@ class GateTest(unittest.TestCase):
             review["verdict"] = verdict
             self.assertFalse(evaluate_gate(review, ci_green=True).allowed)
 
-    def test_red_ci_blocks_unknown_ci_does_not(self):
-        self.assertFalse(evaluate_gate(valid_review(), ci_green=False).allowed)
-        self.assertTrue(evaluate_gate(valid_review()).allowed)
+    def test_ci_must_be_explicitly_true_fail_closed(self):
+        self.assertTrue(evaluate_gate(valid_review(), ci_green=True).allowed)
+        # Omitido/None/0/"true"/"false"/False: nenhum libera o gate.
+        for bad in (None, 0, "true", "false", False):
+            result = evaluate_gate(valid_review(), ci_green=bad)
+            self.assertFalse(result.allowed, bad)
+            self.assertTrue(any("CI" in r for r in result.reasons), bad)
+        self.assertFalse(evaluate_gate(valid_review()).allowed)
 
     def test_invalid_review_blocks_with_schema_errors(self):
         result = evaluate_gate({"verdict": "APPROVED"}, ci_green=True)

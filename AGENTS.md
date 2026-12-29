@@ -15,7 +15,8 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
    Fechamentos válidos: `FIXED_IN_PR` (com SHA do commit e CI verde
    depois dele), `DEFERRED_TO_ISSUE` (com número da issue vinculada e
    justificativa de fora de escopo) ou `REJECTED_WITH_RATIONALE`
-   (com concordância do revisor ou arbitragem registrada).
+   (com justificativa e `reviewer_agreed=true` ou `arbitration_ref`
+   não vazia — justificativa sozinha não fecha item).
 3. **Gate de merge determinístico.** Merge exige: revisão cruzada
    aprovada, nenhum `REV-XXX` pendente, CI verde no SHA exato do head,
    documentação sincronizada com o código e descrição do PR atual.

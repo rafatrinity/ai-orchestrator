@@ -2,6 +2,13 @@
 
 Nenhum PR fica pronto para merge com item REV-XXX pendente, autor e
 revisor da mesma família, docs desatualizados ou CI não verde.
+
+Fail-closed em tudo: valor ausente, de tipo errado ou não confirmado
+bloqueia — nunca libera. Em especial, o gate exige ``ci_green is
+True`` explícito; ``None``/omitido significa "CI não confirmado" e
+bloqueia. ``REJECTED_WITH_RATIONALE`` exige, além da justificativa,
+evidência de concordância do revisor (``reviewer_agreed is True``) ou
+referência de arbitragem registrada (``arbitration_ref`` não vazia).
 """
 
 from __future__ import annotations
@@ -18,12 +25,20 @@ DISPOSITIONS = frozenset(
 )
 MAX_REVIEW_ROUNDS = 3
 
-_ITEM_ID = re.compile(r"^REV-\d{3}$")
-_COMMIT_SHA = re.compile(r"^[0-9a-f]{7,40}$")
+# fullmatch sempre: "$" casaria antes de um "\n" final e deixaria
+# "REV-001\n" passar como id distinto, burlando a deduplicação.
+_ITEM_ID = re.compile(r"REV-\d{3}")
+_COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
 def _nonempty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _one_of(value: Any, allowed: frozenset[str]) -> bool:
+    # isinstance antes da pertinência: list/dict são não hashables e
+    # "in frozenset" levantaria TypeError em vez de erro de schema.
+    return isinstance(value, str) and value in allowed
 
 
 def _validate_item(item: Any, index: int, seen_ids: set[str]) -> list[str]:
@@ -33,21 +48,21 @@ def _validate_item(item: Any, index: int, seen_ids: set[str]) -> list[str]:
     errors: list[str] = []
 
     item_id = item.get("id")
-    if not _nonempty_str(item_id) or not _ITEM_ID.match(item_id):
+    if not _nonempty_str(item_id) or not _ITEM_ID.fullmatch(item_id):
         errors.append(f"{prefix}.id: deve seguir o padrão REV-XXX")
     elif item_id in seen_ids:
         errors.append(f"{prefix}.id: duplicado ({item_id})")
     else:
         seen_ids.add(item_id)
 
-    if item.get("severity") not in SEVERITIES:
+    if not _one_of(item.get("severity"), SEVERITIES):
         errors.append(f"{prefix}.severity: deve ser um de {sorted(SEVERITIES)}")
     for name in ("category", "location", "description"):
         if not _nonempty_str(item.get(name)):
             errors.append(f"{prefix}.{name}: obrigatório e não vazio")
 
     disposition = item.get("disposition")
-    if disposition not in DISPOSITIONS:
+    if not _one_of(disposition, DISPOSITIONS):
         errors.append(
             f"{prefix}.disposition: deve ser um de {sorted(DISPOSITIONS)}"
         )
@@ -56,7 +71,7 @@ def _validate_item(item: Any, index: int, seen_ids: set[str]) -> list[str]:
     # Cada fechamento exige sua evidência; sem ela o item não fecha.
     if disposition == "FIXED_IN_PR":
         sha = item.get("commit_sha")
-        if not _nonempty_str(sha) or not _COMMIT_SHA.match(sha):
+        if not _nonempty_str(sha) or not _COMMIT_SHA.fullmatch(sha):
             errors.append(
                 f"{prefix}.commit_sha: FIXED_IN_PR exige SHA (7-40 hex minúsculo)"
             )
@@ -76,6 +91,15 @@ def _validate_item(item: Any, index: int, seen_ids: set[str]) -> list[str]:
             errors.append(
                 f"{prefix}.rationale: REJECTED_WITH_RATIONALE exige justificativa"
             )
+        # Justificativa sozinha é o autor se absolvendo: exige a
+        # concordância do revisor ou a arbitragem registrada.
+        if item.get("reviewer_agreed") is not True and not _nonempty_str(
+            item.get("arbitration_ref")
+        ):
+            errors.append(
+                f"{prefix}: REJECTED_WITH_RATIONALE exige reviewer_agreed=true "
+                "ou arbitration_ref não vazia"
+            )
     return errors
 
 
@@ -85,7 +109,7 @@ def validate_review(review: Any) -> list[str]:
         return ["review: deve ser objeto"]
     errors: list[str] = []
 
-    if review.get("verdict") not in VERDICTS:
+    if not _one_of(review.get("verdict"), VERDICTS):
         errors.append(f"verdict: deve ser um de {sorted(VERDICTS)}")
     for name in ("author_family", "reviewer_family"):
         if not _nonempty_str(review.get(name)):
@@ -99,7 +123,7 @@ def validate_review(review: Any) -> list[str]:
     ):
         errors.append(f"round: inteiro entre 1 e {MAX_REVIEW_ROUNDS}")
 
-    if review.get("docs_sync") not in DOCS_SYNC_VALUES:
+    if not _one_of(review.get("docs_sync"), DOCS_SYNC_VALUES):
         errors.append(f"docs_sync: deve ser um de {sorted(DOCS_SYNC_VALUES)}")
 
     items = review.get("items")
@@ -141,4 +165,10 @@ def evaluate_gate(review: Any, *, ci_green: bool | None = None) -> GateResult:
         reasons.append(f"itens REV pendentes: {', '.join(pending)}")
     if ci_green is False:
         reasons.append("CI não verde no SHA do head")
+    elif ci_green is not True:
+        # Fail-closed: omitido/None/"true"/0 não é CI confirmado.
+        reasons.append(
+            f"CI não confirmado verde (ci_green={ci_green!r}); "
+            "o gate exige True explícito"
+        )
     return GateResult(not reasons, reasons)
