@@ -1,60 +1,37 @@
 {
-  "verdict": "APPROVED",
+  "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 4,
+  "round": 1,
   "docs_sync": "SYNCED",
-  "head_sha": "4844230cae4ecc9b912ba3f8d675e65e17b1cacd",
+  "head_sha": "eab06d0d58f7ef6ad26bdc148b9dd1986f8276d2",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py _surrogate_transport/_request",
-      "description": "exceção encadeava causa com possível token/header",
-      "suggested_fix": "from None em todo o cliente; exceção do transporte/pusher não atravessa (só tipo); segredo redigido em mensagem/stderr",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py _process_review_raw/_apply_review_checkpoint",
+      "description": "revisor/autor fake com APPROVED fechava gate e chegava a READY_TO_MERGE com review fabricado; custo fake indistinguível do real",
+      "suggested_fix": "canal fake pela identidade registrada no gateway nunca fecha gate (escala p/ humano); custo fake separado no inspect (fake_*, simulated)",
+      "disposition": "PENDING"
     },
     {
       "id": "REV-002",
       "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py comment_once",
-      "description": "check-then-post concorrente duplicava comentário",
-      "suggested_fix": "lock thread+arquivo por repo/número/marker serializa check+POST; duplicata externa reconciliada mantendo a mais antiga",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py gate + orchestrator/github_client.py evidência",
+      "description": "mission.py fechava gate sem evidence.py: FIXED/DEFERRED/docs_sync não conferidos contra existência/diff real",
+      "suggested_fix": "missão --github aplica evidence_reasons+docs_sync_reasons via cliente real (surrogate); sem verificador/diff bloqueia fail-closed",
+      "disposition": "PENDING"
     },
     {
       "id": "REV-003",
       "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py ensure_pr/comment_once",
-      "description": "exceção de transporte no POST (efeito ambíguo) sem reconsulta",
-      "suggested_fix": "reconsultar PR/marker após exceção no POST antes de repetir ou desistir",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
-    },
-    {
-      "id": "REV-004",
-      "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py _redact",
-      "description": "redação de credenciais incompleta: só hsurr/Bearer/token GitHub conhecidos",
-      "suggested_fix": "_redact genérico: Authorization qualquer esquema, header-like (hifenizado/sensível/cookie), userinfo de URL, query/fragmento/form sensível; testes adversariais",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "6cb5d1985fb586702880c5aefd39ef036fead2de"
-    },
-    {
-      "id": "REV-005",
-      "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py _git/ensure_branch",
-      "description": "TimeoutExpired do git vazava cmd/stdout/stderr parciais (possível credencial) atravessando/encadeando",
-      "suggested_fix": "capturar e converter sanitizado from None sem ecoar saída; ensure_branch converte qualquer exceção do pusher; testes push stderr + timeout traceback sem segredo",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "4844230cae4ecc9b912ba3f8d675e65e17b1cacd"
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py _ci_status",
+      "description": "CI por blocklist: neutral/skipped/action_required/stale/startup_failure contavam como verde",
+      "suggested_fix": "allowlist: verde só success; pendente só status de execução conhecido; resto bloqueia",
+      "disposition": "PENDING"
     }
   ]
 }
