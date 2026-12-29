@@ -503,11 +503,18 @@ class Store:
             raise StoreError(
                 "head_sha do gate deve ser SHA completo (40 hex minúsculo)"
             )
-        task = self.get_task(task_id)
-        if task is None:
-            raise StoreError(f"tarefa inexistente: {task_id!r}")
         ts = time.time() if now is None else now
-        with self._conn:
+        # Leitura da tarefa dentro da mesma transação de escrita
+        # (BEGIN IMMEDIATE): o estado gravado no evento é o vigente
+        # no commit, e a FK de gate_records/events é conferida com
+        # a linha travada — sem janela entre get_task e INSERT.
+        started = not self._conn.in_transaction
+        if started:
+            self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            task = self.get_task(task_id)
+            if task is None:
+                raise StoreError(f"tarefa inexistente: {task_id!r}")
             self._conn.execute(
                 "INSERT INTO gate_records (task_id, head_sha, allowed, reasons,"
                 " recorded_at) VALUES (?, ?, ?, ?, ?)",
@@ -522,6 +529,12 @@ class Store:
                 detail={"allowed": gate.allowed is True,
                         "reasons": list(gate.reasons)},
             )
+        except BaseException:
+            if started:
+                self._conn.rollback()
+            raise
+        if started:
+            self._conn.commit()
 
     def _latest_gate(self, task_id: str, head_sha: str | None):
         if not head_sha:

@@ -95,13 +95,23 @@ MODEL_NAMESPACE_FAMILIES = {
 }
 
 
+# Hosts agregadores conhecidos: "groq/openai/gpt-oss-120b" é
+# host/autor/modelo (3 segmentos). Host desconhecido não vira
+# passe livre para namespace alheio.
+MODEL_HOST_AGGREGATORS = frozenset({"groq", "openrouter"})
+
+
 def family_for_model(value: object) -> str | None:
     """Família conhecida do modelo ou ``None`` (desconhecido)."""
     if not isinstance(value, str) or not value.strip():
         return None
     parts = value.strip().casefold().split("/")
-    if len(parts) > 2 or any(not part for part in parts):
+    if len(parts) > 3 or any(not part for part in parts):
         return None
+    if len(parts) == 3:
+        if parts[0] not in MODEL_HOST_AGGREGATORS:
+            return None
+        parts = parts[1:]
     model = parts[-1]
     namespace_family = (
         MODEL_NAMESPACE_FAMILIES.get(parts[0]) if len(parts) == 2 else None

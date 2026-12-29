@@ -492,11 +492,18 @@ class ProviderGateway:
         for limit, window, column, cost in checks:
             if limit is None:
                 continue
+            if cost > int(limit):
+                # Custo sozinho acima do teto nunca cabe, nem com a
+                # janela vazia: prometer ts+window seria promessa
+                # falsa. Infinito interno; _candidates não o expõe
+                # como next_available_at.
+                blocked_until = math.inf
+                continue
             rows = self._conn.execute(
-                f"SELECT {column} AS amount, created_at"
+                f"SELECT SUM({column}) AS amount, created_at"
                 " FROM provider_usage"
                 " WHERE channel_id = ? AND created_at > ?"
-                " ORDER BY created_at, id",
+                " GROUP BY created_at ORDER BY created_at",
                 (row["channel_id"], ts - window),
             ).fetchall()
             total = sum(int(r["amount"]) for r in rows)
@@ -579,7 +586,8 @@ class ProviderGateway:
             blocked_until = self._rate_blocked_until(
                 row, ts, cost_requests, cost_tokens)
             if blocked_until is not None:
-                _note(blocked_until)
+                if math.isfinite(blocked_until):
+                    _note(blocked_until)
                 continue
             if channel.in_flight >= channel.concurrency_limit:
                 lease = self._conn.execute(

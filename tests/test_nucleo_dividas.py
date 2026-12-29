@@ -300,6 +300,66 @@ class DividasTest(unittest.TestCase):
         self.assertFalse(selection.available)
         self.assertEqual(selection.next_available_at, 1060.0)
 
+    def test_cost_above_limit_never_promises_availability(self):
+        # REV-005 rodada 2: custo sozinho > teto nunca cabe.
+        self._register(tpm_limit=100)
+        self.gateway.set_budget(
+            "t1", max_rounds=9, max_requests=99, max_tokens=9999)
+        selection = self.gateway.acquire(
+            "code", task_id="t1", cost_tokens=101)
+        self.assertFalse(selection.available)
+        self.assertIsNone(selection.next_available_at)
+        self.now += 3600
+        selection = self.gateway.acquire(
+            "code", task_id="t1", cost_tokens=101)
+        self.assertFalse(selection.available)
+        self.assertIsNone(selection.next_available_at)
+        # Custo que cabe continua selecionando.
+        selection = self.gateway.acquire(
+            "code", task_id="t1", cost_tokens=100)
+        self.assertTrue(selection.available)
+
+    def test_rate_groups_same_created_at(self):
+        # REV-007 rodada 2: uso no mesmo instante agrupa; expiração
+        # do grupo inteiro é o instante exato.
+        self._register(rpm_limit=3)
+        self.gateway.set_budget(
+            "t1", max_rounds=9, max_requests=99, max_tokens=9999)
+        for _ in range(3):
+            selection = self.gateway.acquire("code", task_id="t1")
+            self.gateway.release(selection.lease_id)
+        selection = self.gateway.acquire("code", task_id="t1")
+        self.assertFalse(selection.available)
+        self.assertEqual(selection.next_available_at, self.now + 60)
+
+    def test_model_three_segments_host_author_model(self):
+        channel = self._register(
+            "groq-oss", provider="groq",
+            model="groq/openai/gpt-oss-120b", family="openai")
+        self.assertEqual(channel.family, "openai")
+        for bad, family in (
+                ("evil/openai/gpt-oss", "openai"),
+                ("groq/evil/gpt-oss", "openai"),
+                ("groq/anthropic/gpt-oss", "openai"),
+                ("groq/openai/claude-sonnet", "anthropic"),
+                ("a/b/c/claude", "anthropic")):
+            with self.subTest(model=bad):
+                with self.assertRaises(GatewayError):
+                    self._register("spoof3", model=bad, family=family)
+
+    def test_record_gate_missing_task_writes_nothing(self):
+        # REV-006 rodada 2: leitura+inserts na mesma transação.
+        with self.assertRaises(StoreError):
+            self.store.record_gate("fantasma", HEAD, GateResult(True, []))
+        self.assertEqual(self.store._conn.execute(
+            "SELECT COUNT(*) FROM gate_records").fetchone()[0], 0)
+        self.assertEqual(self.store._conn.execute(
+            "SELECT COUNT(*) FROM events"
+            " WHERE kind='gate_recorded'").fetchone()[0], 0)
+        self.store.record_gate("t1", HEAD, GateResult(True, []))
+        self.assertEqual(self.store._conn.execute(
+            "SELECT COUNT(*) FROM gate_records").fetchone()[0], 1)
+
     def test_multiprocess_probe_only_one_wins(self):
         self._register()
         selection = self.gateway.acquire("review")
