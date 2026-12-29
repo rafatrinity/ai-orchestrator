@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc",
+  "head_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d",
   "items": [
     {
       "id": "REV-001",
@@ -105,6 +105,56 @@
       "suggested_fix": "corrigido; revisor confirmar na rodada 2",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
+    },
+    {
+      "id": "REV-011",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "CI vermelho limpa pending_author antes IN_PROGRESS; transição CI consome checkpoint",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-012",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "checkpoint bruto review antes record_outcome/CI; interrupção retoma sem rechamar",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-013",
+      "severity": "BLOCKER",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "CI não verde aguarda no checkpoint bruto/checkpoint sem queimar rodada",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-014",
+      "severity": "IMPROVEMENT",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "WAITING_REVIEWER exclui canais falhos da rodada no peek",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
+    },
+    {
+      "id": "REV-015",
+      "severity": "IMPROVEMENT",
+      "category": "mission",
+      "location": "orchestrator/mission.py",
+      "description": "revisor família do autor reconcilia reserva a zero antes liberar",
+      "suggested_fix": "corrigido; revisor confirmar na rodada 3",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     }
   ]
 }
