@@ -66,7 +66,11 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     família distinta, devolve `WAITING_REVIEWER`. Quota marca
     `COOLDOWN_QUOTA` com `cooldown_until` exato que nunca encurta;
     cooldown vencido só habilita probe, e só sucesso de probe
-    reabilita. Auth/CAPTCHA marca `DEGRADED_AUTH` sem expiração nem
+    reabilita — resultado de probe só vale se o canal ainda estiver
+    probeável com cooldown vencido ao registrar (disable/auth/
+    cooldown novo em voo descartam o resultado velho), e outcome
+    normal não fecha lease de probe nem lease expirada.
+    Auth/CAPTCHA marca `DEGRADED_AUTH` sem expiração nem
     probe (recuperação explícita, notificação ao humano pelo
     chamador). Latência degrada por limiar de timeouts consecutivos.
     Tetos por tarefa (rodadas/requests/tokens) são atômicos e

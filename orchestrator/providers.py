@@ -285,6 +285,12 @@ class ProviderGateway:
         ).fetchone()
         return int(row["n"])
 
+    def _cleanup_expired_leases_locked(self, ts: float) -> None:
+        """Remove leases vencidas; chamar dentro de ``_write``."""
+        self._conn.execute(
+            "DELETE FROM provider_leases WHERE expires_at <= ?", (ts,)
+        )
+
     def _to_channel(self, row, ts: float) -> ProviderChannel:
         return ProviderChannel(
             channel_id=row["channel_id"],
@@ -616,6 +622,7 @@ class ProviderGateway:
                     "custo zero não fura o teto"
                 )
         with self._write():
+            self._cleanup_expired_leases_locked(ts)
             selection = self._selection(
                 capability, exclude, ts, for_review=for_review
             )
@@ -662,7 +669,9 @@ class ProviderGateway:
         latência): canal em cooldown/degradado só volta por probe, e
         ``DEGRADED_AUTH`` só por recuperação explícita — sucesso
         avulso não fura o breaker. Com ``lease_id``, a lease é
-        liberada na mesma transação (e precisa ser do canal).
+        liberada na mesma transação; ela precisa ser do canal, ser
+        uma lease normal (não de probe) e ainda estar vigente —
+        resultado de lease expirada é descartado sem aplicar outcome.
         """
         ts = self._now(now)
         if not isinstance(outcome, str) or outcome not in OUTCOMES:
@@ -681,17 +690,20 @@ class ProviderGateway:
         with self._write():
             row = self._require_row(channel_id)
             if lease_id is not None:
-                self._release_lease_locked(lease_id, row["channel_id"])
+                self._release_lease_locked(lease_id, row["channel_id"], ts)
             result = self._apply_outcome(row, outcome, retry_after, ts)
             self._event(row["channel_id"], f"outcome_{outcome}", ts,
                         {"status": result.status.value,
                          "cooldown_until": result.cooldown_until})
             return result
 
-    def _release_lease_locked(self, lease_id: str, channel_id: str) -> None:
+    def _release_lease_locked(
+        self, lease_id: str, channel_id: str, ts: float
+    ) -> None:
         lease_id = _nonempty(lease_id, field="lease_id")
         row = self._conn.execute(
-            "SELECT channel_id FROM provider_leases WHERE lease_id = ?",
+            "SELECT channel_id, probe, expires_at FROM provider_leases"
+            " WHERE lease_id = ?",
             (lease_id,),
         ).fetchone()
         if row is None:
@@ -700,6 +712,16 @@ class ProviderGateway:
             raise GatewayError(
                 f"lease {lease_id!r} é do canal {row['channel_id']!r}, "
                 f"não de {channel_id!r}"
+            )
+        if row["probe"] != 0:
+            raise GatewayError(
+                f"lease {lease_id!r} é de probe; feche com "
+                "record_probe_result, não com record_outcome"
+            )
+        if row["expires_at"] <= ts:
+            raise GatewayError(
+                f"lease {lease_id!r} expirada; resultado descartado "
+                "sem aplicar outcome"
             )
         self._conn.execute(
             "DELETE FROM provider_leases WHERE lease_id = ?", (lease_id,)
@@ -735,10 +757,13 @@ class ProviderGateway:
             status = ProviderStatus.COOLDOWN_QUOTA
             # Cooldown nunca encurta por outcome novo: um 429 de
             # chamada antiga em voo não antecipa o probe.
-            cooldown_until = max(
-                cooldown_until or 0.0,
-                ts + (self._quota_cooldown if retry_after is None
-                      else retry_after),
+            candidate = ts + (
+                self._quota_cooldown if retry_after is None else retry_after
+            )
+            cooldown_until = (
+                candidate
+                if cooldown_until is None
+                else max(cooldown_until, candidate)
             )
             last_error = "quota"
         elif outcome == "auth":
@@ -754,8 +779,11 @@ class ProviderGateway:
                 # não encurta nem troca o cooldown de quota).
                 if status is not ProviderStatus.COOLDOWN_QUOTA:
                     status = ProviderStatus.DEGRADED_LATENCY
-                cooldown_until = max(
-                    cooldown_until or 0.0, ts + self._latency_cooldown
+                candidate = ts + self._latency_cooldown
+                cooldown_until = (
+                    candidate
+                    if cooldown_until is None
+                    else max(cooldown_until, candidate)
                 )
         else:  # error genérico: registra sem degradar sozinho
             last_error = "error"
@@ -803,6 +831,7 @@ class ProviderGateway:
             else _positive_seconds(lease_ttl_seconds, field="lease_ttl_seconds")
         )
         with self._write():
+            self._cleanup_expired_leases_locked(ts)
             row = self._require_row(channel_id)
             status = ProviderStatus(row["status"])
             if status not in _PROBEABLE:
@@ -853,7 +882,12 @@ class ProviderGateway:
 
         A lease do probe é consumida aqui (não chamar ``release``).
         Falha sem outcome específico mantém o estado degradado com
-        novo cooldown do mesmo tipo.
+        novo cooldown do mesmo tipo. O resultado só vale se, no
+        instante do registro, o canal ainda estiver em estado
+        probeável com cooldown vencido: se outra chamada em voo
+        desabilitou o canal, degradou auth ou rearmou um cooldown
+        futuro enquanto o probe voava, o resultado é descartado
+        (lease removida) sem sobrescrever o estado mais novo.
         """
         ts = self._now(now)
         if not isinstance(success, bool):
@@ -872,64 +906,102 @@ class ProviderGateway:
                     f"retry_after_seconds não pode ser negativo: {retry_after!r}"
                 )
         lease_id = _nonempty(lease_id, field="lease_id")
+        # Erros de descarte são levantados só depois do commit: a
+        # deleção da lease (e a limpeza das expiradas) precisa
+        # persistir, e levantar dentro de _write faria rollback.
+        discard_error: str | None = None
+        result: OutcomeResult | None = None
         with self._write():
             lease = self._conn.execute(
                 "SELECT channel_id, probe, expires_at FROM provider_leases"
                 " WHERE lease_id = ?",
                 (lease_id,),
             ).fetchone()
+            self._cleanup_expired_leases_locked(ts)
             if lease is None:
-                raise GatewayError(f"lease inexistente: {lease_id!r}")
-            if lease["probe"] != 1:
-                raise GatewayError(f"lease {lease_id!r} não é de probe")
-            if lease["expires_at"] <= ts:
+                discard_error = f"lease inexistente: {lease_id!r}"
+            elif lease["probe"] != 1:
+                discard_error = f"lease {lease_id!r} não é de probe"
+            elif lease["expires_at"] <= ts:
                 # Resultado velho não sobrescreve probe mais novo que
-                # já pode ter reabilitado/rearmado o canal.
-                raise GatewayError(
+                # já pode ter reabilitado/rearmado o canal. A limpeza
+                # acima já removeu esta lease expirada.
+                discard_error = (
                     f"lease de probe {lease_id!r} expirada; resultado "
                     "descartado, adquira um probe novo"
                 )
-            channel_id = lease["channel_id"]
-            row = self._require_row(channel_id)
-            self._conn.execute(
-                "DELETE FROM provider_leases WHERE lease_id = ?", (lease_id,)
-            )
-            if success:
-                self._conn.execute(
-                    "UPDATE provider_state SET status = 'HEALTHY',"
-                    " cooldown_until = NULL, consecutive_latency_failures = 0,"
-                    " last_error_kind = NULL, updated_at = ?"
-                    " WHERE channel_id = ?",
-                    (ts, channel_id),
-                )
-                result = OutcomeResult(
-                    channel_id, ProviderStatus.HEALTHY, None
-                )
-            elif failure_outcome == "error":
-                # Falha genérica de probe: mantém o estado e rearma o
-                # cooldown correspondente, sem fingir recuperação.
-                status = ProviderStatus(row["status"])
-                cooldown = (
-                    self._quota_cooldown
-                    if status is ProviderStatus.COOLDOWN_QUOTA
-                    else self._latency_cooldown
-                )
-                cooldown_until = ts + cooldown
-                self._conn.execute(
-                    "UPDATE provider_state SET cooldown_until = ?,"
-                    " last_error_kind = 'probe_failed', updated_at = ?"
-                    " WHERE channel_id = ?",
-                    (cooldown_until, ts, channel_id),
-                )
-                result = OutcomeResult(channel_id, status, cooldown_until)
             else:
-                result = self._apply_outcome(
-                    row, failure_outcome, retry_after, ts
-                )
-            self._event(channel_id, "probe_result", ts,
-                        {"success": success, "status": result.status.value,
-                         "cooldown_until": result.cooldown_until})
-            return result
+                channel_id = lease["channel_id"]
+                row = self._require_row(channel_id)
+                status = ProviderStatus(row["status"])
+                if (
+                    status not in _PROBEABLE
+                    or row["cooldown_until"] is None
+                    or row["cooldown_until"] > ts
+                ):
+                    # O estado mudou enquanto o probe estava em voo
+                    # (disable/auth/cooldown novo): o resultado velho
+                    # não pode sobrescrever o estado mais novo.
+                    self._conn.execute(
+                        "DELETE FROM provider_leases WHERE lease_id = ?",
+                        (lease_id,),
+                    )
+                    discard_error = (
+                        f"resultado de probe descartado: canal "
+                        f"{channel_id!r} está {status.value} com "
+                        f"cooldown_until={row['cooldown_until']!r} "
+                        f"(now={ts!r}); estado atual preservado"
+                    )
+                else:
+                    self._conn.execute(
+                        "DELETE FROM provider_leases WHERE lease_id = ?",
+                        (lease_id,),
+                    )
+                    if success:
+                        self._conn.execute(
+                            "UPDATE provider_state SET status = 'HEALTHY',"
+                            " cooldown_until = NULL,"
+                            " consecutive_latency_failures = 0,"
+                            " last_error_kind = NULL, updated_at = ?"
+                            " WHERE channel_id = ?",
+                            (ts, channel_id),
+                        )
+                        result = OutcomeResult(
+                            channel_id, ProviderStatus.HEALTHY, None
+                        )
+                    elif failure_outcome == "error":
+                        # Falha genérica de probe: mantém o estado e
+                        # rearma o cooldown correspondente, sem fingir
+                        # recuperação.
+                        cooldown = (
+                            self._quota_cooldown
+                            if status is ProviderStatus.COOLDOWN_QUOTA
+                            else self._latency_cooldown
+                        )
+                        cooldown_until = ts + cooldown
+                        self._conn.execute(
+                            "UPDATE provider_state SET cooldown_until = ?,"
+                            " last_error_kind = 'probe_failed',"
+                            " updated_at = ? WHERE channel_id = ?",
+                            (cooldown_until, ts, channel_id),
+                        )
+                        result = OutcomeResult(
+                            channel_id, status, cooldown_until
+                        )
+                    else:
+                        result = self._apply_outcome(
+                            row, failure_outcome, retry_after, ts
+                        )
+                    self._event(
+                        channel_id, "probe_result", ts,
+                        {"success": success,
+                         "status": result.status.value,
+                         "cooldown_until": result.cooldown_until},
+                    )
+        if discard_error is not None:
+            raise GatewayError(discard_error)
+        assert result is not None  # discard_error cobre os demais caminhos
+        return result
 
     def recover_auth(
         self, channel_id: str, *, now: float | None = None

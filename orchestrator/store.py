@@ -254,6 +254,11 @@ class Store:
                             f"schema_version inválida: {row['value']!r}; "
                             "recusando interpretar"
                         ) from None
+                    if current < 1:
+                        raise StoreError(
+                            f"schema_version inválida: {row['value']!r}; "
+                            "recusando interpretar"
+                        )
                     if current > SCHEMA_VERSION:
                         raise StoreError(
                             f"banco em schema v{row['value']}, motor suporta "

@@ -52,6 +52,17 @@ class ProviderGatewayTest(unittest.TestCase):
                        capabilities=("review",))
         self._register("gemini-api", family="google")
 
+    def _lease_exists(self, lease_id):
+        conn = sqlite3.connect(self.db)
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM provider_leases WHERE lease_id = ?",
+                (lease_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        return row is not None
+
     # -- famílias (issue #9) ------------------------------------------
 
     def test_family_allowlist_normalizes_and_rejects_typos(self):
@@ -241,6 +252,146 @@ class ProviderGatewayTest(unittest.TestCase):
             self.gateway.get_channel("gemini-api").status,
             ProviderStatus.HEALTHY,
         )
+        self.assertFalse(self._lease_exists(stale))
+
+    def test_probe_result_discarded_when_state_changed_in_flight(self):
+        # REV-001: probe em voo não sobrescreve estado mais novo.
+        def probe_in_flight(channel_id):
+            self.now = 1000.0
+            self._register(channel_id)
+            self.gateway.record_outcome(channel_id, "quota",
+                                        retry_after_seconds=60)
+            self.now = 1060.0
+            return self.gateway.acquire_probe(channel_id)
+
+        # Disable durante o probe: sucesso não reabilita por cima.
+        lease = probe_in_flight("disabled-api")
+        self.gateway.set_disabled("disabled-api", True)
+        with self.assertRaises(GatewayError):
+            self.gateway.record_probe_result(lease, success=True)
+        channel = self.gateway.get_channel("disabled-api")
+        self.assertEqual(channel.status, ProviderStatus.DISABLED)
+        self.assertEqual(channel.cooldown_until, 1060.0)
+        self.assertFalse(self._lease_exists(lease))
+        result = self.gateway.set_disabled("disabled-api", False)
+        self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
+        self.assertEqual(result.cooldown_until, 1060.0)
+
+        # Auth durante o probe: sucesso não limpa DEGRADED_AUTH.
+        lease = probe_in_flight("auth-api")
+        self.gateway.record_outcome("auth-api", "auth")
+        with self.assertRaises(GatewayError):
+            self.gateway.record_probe_result(lease, success=True)
+        channel = self.gateway.get_channel("auth-api")
+        self.assertEqual(channel.status, ProviderStatus.DEGRADED_AUTH)
+        self.assertIsNone(channel.cooldown_until)
+        self.assertFalse(self._lease_exists(lease))
+
+        # Quota nova durante o probe: sucesso não fura o cooldown novo.
+        lease = probe_in_flight("quota-success-api")
+        self.gateway.record_outcome("quota-success-api", "quota",
+                                    retry_after_seconds=7200)
+        with self.assertRaises(GatewayError):
+            self.gateway.record_probe_result(lease, success=True)
+        channel = self.gateway.get_channel("quota-success-api")
+        self.assertEqual(channel.status, ProviderStatus.COOLDOWN_QUOTA)
+        self.assertEqual(channel.cooldown_until, 8260.0)
+        self.assertFalse(self._lease_exists(lease))
+
+        # Falha genérica idem: não encurta o cooldown novo (rearmar
+        # daria 1060 + 3600 = 4660 < 8260).
+        lease = probe_in_flight("quota-failure-api")
+        self.gateway.record_outcome("quota-failure-api", "quota",
+                                    retry_after_seconds=7200)
+        with self.assertRaises(GatewayError):
+            self.gateway.record_probe_result(lease, success=False)
+        channel = self.gateway.get_channel("quota-failure-api")
+        self.assertEqual(channel.status, ProviderStatus.COOLDOWN_QUOTA)
+        self.assertEqual(channel.cooldown_until, 8260.0)
+        self.assertFalse(self._lease_exists(lease))
+
+    def test_record_outcome_rejects_expired_lease(self):
+        # REV-002: resultado de lease expirada não aplica outcome.
+        self._register()
+        acquired = self.gateway.acquire("review", lease_ttl_seconds=30)
+        self.now = 1030.0  # expires_at <= now: expirada na borda
+        with self.assertRaises(GatewayError):
+            self.gateway.record_outcome(
+                "gemini-api", "quota", lease_id=acquired.lease_id
+            )
+        channel = self.gateway.get_channel("gemini-api")
+        self.assertEqual(channel.status, ProviderStatus.HEALTHY)
+        self.assertIsNone(channel.cooldown_until)
+        self.assertEqual(channel.in_flight, 0)
+
+    def test_record_outcome_rejects_probe_lease(self):
+        # REV-002: lease de probe só fecha via record_probe_result.
+        self._register()
+        self.gateway.record_outcome("gemini-api", "quota",
+                                    retry_after_seconds=60)
+        self.now = 1060.0
+        lease = self.gateway.acquire_probe("gemini-api")
+        with self.assertRaises(GatewayError):
+            self.gateway.record_outcome(
+                "gemini-api", "quota", retry_after_seconds=7200,
+                lease_id=lease,
+            )
+        channel = self.gateway.get_channel("gemini-api")
+        self.assertEqual(channel.status, ProviderStatus.COOLDOWN_QUOTA)
+        self.assertEqual(channel.cooldown_until, 1060.0)
+        # A lease do probe não foi consumida pela tentativa recusada.
+        self.assertTrue(self._lease_exists(lease))
+        result = self.gateway.record_probe_result(lease, success=True)
+        self.assertEqual(result.status, ProviderStatus.HEALTHY)
+
+    def test_expired_leases_cleaned_up_on_acquire_paths(self):
+        # acquire limpa a lease vencida do canal lotado.
+        self._register("a-api", capabilities=("review",),
+                       concurrency_limit=1)
+        first = self.gateway.acquire("review", lease_ttl_seconds=30)
+        self.now = 1030.0
+        second = self.gateway.acquire("review")
+        self.assertTrue(second.available)
+        self.assertFalse(self._lease_exists(first.lease_id))
+        self.assertTrue(self._lease_exists(second.lease_id))
+        self.gateway.release(second.lease_id)
+
+        # acquire_probe limpa o probe vencido ao reservar o novo.
+        self._register("b-api", capabilities=("code",))
+        self.gateway.record_outcome("b-api", "quota",
+                                    retry_after_seconds=60)
+        self.now = 1090.0
+        stale = self.gateway.acquire_probe("b-api", lease_ttl_seconds=30)
+        self.now = 1120.0
+        fresh = self.gateway.acquire_probe("b-api")
+        self.assertFalse(self._lease_exists(stale))
+        self.assertTrue(self._lease_exists(fresh))
+
+        # record_probe_result limpa leases vencidas ao fechar o probe.
+        self._register("c-api", capabilities=("research",))
+        normal = self.gateway.acquire("research", lease_ttl_seconds=30)
+        self.gateway.record_outcome("c-api", "quota",
+                                    retry_after_seconds=60)
+        self.now = 1180.0
+        lease = self.gateway.acquire_probe("c-api")
+        result = self.gateway.record_probe_result(lease, success=True)
+        self.assertEqual(result.status, ProviderStatus.HEALTHY)
+        self.assertFalse(self._lease_exists(normal.lease_id))
+
+    def test_cooldown_without_previous_value_uses_candidate_exactly(self):
+        # Sem cooldown anterior, o candidato vale como está — sem
+        # piso artificial em 0.0 (relógio pode estar antes da época).
+        self._register("quota-api")
+        self.now = -1000.0
+        result = self.gateway.record_outcome(
+            "quota-api", "quota", retry_after_seconds=10
+        )
+        self.assertEqual(result.cooldown_until, -990.0)
+        self._register("latency-api")
+        for _ in range(3):
+            result = self.gateway.record_outcome("latency-api", "timeout")
+        self.assertEqual(result.status, ProviderStatus.DEGRADED_LATENCY)
+        self.assertEqual(result.cooldown_until, -700.0)
 
     def test_success_avulso_does_not_bypass_breaker(self):
         self._register()
