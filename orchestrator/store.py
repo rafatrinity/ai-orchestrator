@@ -368,6 +368,16 @@ class Store:
                     "ALTER TABLE budget_reservations ADD COLUMN"
                     " authorized_calls INTEGER NOT NULL DEFAULT 0"
                     " CHECK (authorized_calls >= 0)")
+                # Reserva VIVA anterior à v6 pode já ter consumido
+                # chamada sem authorize_call (o mecanismo não
+                # existia): marcá-la com 0 trataria a próxima
+                # chamada como "1ª autorizada pela reserva inicial"
+                # e subcobriria o orçamento. Fail-closed: viva
+                # migra como já autorizada; só reserva nova nasce 0.
+                conn.execute(
+                    "UPDATE budget_reservations"
+                    " SET authorized_calls = 1"
+                    " WHERE reconciled_at IS NULL")
             # DDL é todo IF NOT EXISTS (v1 -> v2 só acrescenta tabelas);
             # a versão gravada avança na mesma transação.
             conn.execute(

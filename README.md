@@ -120,7 +120,11 @@ e entregue ao revisor, separada da revisão cruzada.
 Sandbox: bubblewrap obrigatório (namespaces, rede isolada,
 filesystem somente-leitura exceto worktree/`/tmp`, env limpo sem
 segredos, timeout, saída em streaming com teto, rlimits de
-CPU/memória e watchdog de processos/RSS/CPU com kill do grupo);
+CPU/memória, watchdog do namespace PID inteiro — descendente
+`setsid` conta nas estatísticas, morre no kill e nenhum
+descendente sobrevive ao verify — e quota agregada de
+armazenamento/inodes de `/work` + `/tmp`, com tmpfs `--size`
+como teto duro);
 sem bubblewrap, `run_verify` recusa
 (fail-closed, sem fallback de processo). CLI supervisionada (GitHub ainda fake, sem
 push): `ai-orchestrator-mission run m1 --gemini --repo-path .`

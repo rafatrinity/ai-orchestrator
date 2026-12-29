@@ -106,6 +106,13 @@ class Sandbox:
     max_processes: int = 256
     max_output_bytes: int = 1024 * 1024
     max_file_bytes: int = 256 * 1024 * 1024
+    # B2 rodada 3: quota AGREGADA /work + /tmp (tamanho alocado e
+    # inodes). RLIMIT_FSIZE só limita arquivo individual: mil
+    # arquivos abaixo do teto enchiam o disco/RAM sem watchdog.
+    # /tmp é tmpfs com --size (teto duro) e o watchdog soma os
+    # dois lados via /proc/<pid1>/root/tmp + worktree.
+    max_storage_bytes: int = 512 * 1024 * 1024
+    max_inodes: int = 20_000
     worktree: Path | None = None
     _tmp: tempfile.TemporaryDirectory | None = None
     mode: str = "unstarted"
@@ -283,37 +290,118 @@ class Sandbox:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
     @staticmethod
-    def _group_stats(pgid: int) -> tuple[int, int, float]:
-        """(processos, RSS bytes, CPU s) do grupo via /proc."""
-        procs = rss = 0
-        cpu_ticks = 0
-        page = os.sysconf("SC_PAGE_SIZE")
+    def _namespace_pids(pid_namespace: int | None) -> list[int]:
+        """PIDs vivos no namespace PID do sandbox (via /proc).
+
+        B2 rodada 3: grupo de processos não contém descendente
+        ``setsid`` — ele troca pgid/session e some do watchdog e
+        do killpg. O namespace PID não se troca de dentro: todo
+        descendente, setsid ou não, continua com o mesmo
+        ``ns/pid`` do pid 1 do bubblewrap (--info-fd).
+        """
+        if pid_namespace is None:
+            return []
+        wanted = f"pid:[{pid_namespace}]"
+        pids: list[int] = []
         for entry in os.listdir("/proc"):
             if not entry.isdigit():
                 continue
             try:
-                with open(f"/proc/{entry}/stat", "rb") as fh:
+                if os.readlink(f"/proc/{entry}/ns/pid") == wanted:
+                    pids.append(int(entry))
+            except OSError:
+                continue
+        return pids
+
+    @classmethod
+    def _namespace_stats(
+            cls, pid_namespace: int | None) -> tuple[int, int, float]:
+        """(processos, RSS bytes, CPU s) do namespace via /proc."""
+        procs = rss = 0
+        cpu_ticks = 0
+        page = os.sysconf("SC_PAGE_SIZE")
+        for pid in cls._namespace_pids(pid_namespace):
+            try:
+                with open(f"/proc/{pid}/stat", "rb") as fh:
                     stat = fh.read().rsplit(b")", 1)[1].split()
-                # stat[0]=state [1]=ppid [2]=pgrp; utime/stime são
-                # campos 14/15 (índices 11/12 após o comm).
-                if int(stat[2]) != pgid:
-                    continue
+                # utime/stime são campos 14/15 (índices 11/12
+                # após o comm removido).
                 procs += 1
                 cpu_ticks += int(stat[11]) + int(stat[12])
-                with open(f"/proc/{entry}/statm") as fh:
+                with open(f"/proc/{pid}/statm") as fh:
                     rss += int(fh.read().split()[1]) * page
             except (OSError, ValueError, IndexError):
                 continue
         return procs, rss, cpu_ticks / os.sysconf("SC_CLK_TCK")
 
+    @classmethod
+    def _kill_namespace(cls, pid_namespace: int | None) -> None:
+        """SIGKILL em todo membro do namespace (setsid incluso)."""
+        for pid in cls._namespace_pids(pid_namespace):
+            try:
+                # Reconfere o namespace antes de matar: PID pode
+                # ter sido reusado entre a listagem e o kill.
+                if os.readlink(f"/proc/{pid}/ns/pid") != \
+                        f"pid:[{pid_namespace}]":
+                    continue
+                os.kill(pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError, PermissionError):
+                continue
+
+    def _storage_usage(
+            self, child_pid: int | None) -> tuple[int, int, bool]:
+        """(bytes alocados, inodes, verificável) de /work + /tmp.
+
+        Soma ``st_blocks`` (alocado; sparse não conta como disco)
+        e entradas sem seguir symlink, parando cedo ao estourar
+        qualquer teto. Diretório ilegível (chmod 000) esconderia
+        conteúdo do watchdog: marca não-verificável e o chamador
+        mata fail-closed em vez de assumir zero.
+        """
+        roots: list[Path] = []
+        if self.worktree is not None:
+            roots.append(self.worktree)
+        if child_pid is not None:
+            roots.append(Path(f"/proc/{child_pid}/root/tmp"))
+        total_bytes = 0
+        total_inodes = 0
+        verifiable = True
+        stack: list[Path] = list(roots)
+        while stack:
+            current = stack.pop()
+            try:
+                entries = list(os.scandir(current))
+            except FileNotFoundError:
+                continue  # /tmp some quando o namespace morre
+            except OSError:
+                verifiable = False
+                continue
+            for entry in entries:
+                total_inodes += 1
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    verifiable = False
+                    continue
+                total_bytes += getattr(st, "st_blocks", 0) * 512
+                if total_bytes > self.max_storage_bytes or \
+                        total_inodes > self.max_inodes:
+                    return total_bytes, total_inodes, verifiable
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                except OSError:
+                    verifiable = False
+        return total_bytes, total_inodes, verifiable
+
     def run_verify(self) -> dict[str, Any]:
         """Só o comando do perfil, sob bubblewrap ou nada (REV-002).
 
-        B2: saída em streaming com teto (nunca capture_output sem
-        limite na memória do pai), rlimits de CPU/memória/
-        processos/arquivo e watchdog do grupo de processos —
-        fork/output/memory bomb morre por kill do grupo inteiro,
-        no timeout ou ao estourar qualquer teto.
+        B2: saída em streaming com teto, rlimits e watchdog do
+        namespace PID inteiro (descendente ``setsid`` não escapa
+        das estatísticas nem do kill) + quota agregada de
+        armazenamento/inodes de /work + /tmp (tmpfs com --size
+        como teto duro, watchdog somando os dois lados).
         """
         self._check_tool("run_verify")
         assert self.worktree is not None
@@ -321,13 +409,19 @@ class Sandbox:
             raise HarnessError(
                 "bubblewrap indisponível: run_verify recusado "
                 "(fail-closed, sem fallback de processo)")
+        if self.max_storage_bytes < 1 or self.max_inodes < 1:
+            raise HarnessError("quota de armazenamento inválida")
         command = self.profile.verify_command
         started = time.monotonic()
+        info_r, info_w = os.pipe()
         argv = ["bwrap", "--unshare-all", "--die-with-parent",
+                "--info-fd", str(info_w),
                 "--ro-bind", "/usr", "/usr",
                 "--ro-bind", "/lib", "/lib",
                 "--ro-bind", "/lib64", "/lib64",
-                "--dev", "/dev", "--tmpfs", "/tmp",
+                "--dev", "/dev",
+                "--size", str(self.max_storage_bytes),
+                "--tmpfs", "/tmp",
                 "--symlink", "usr/bin", "/bin",
                 "--bind", str(self.worktree), "/work",
                 "--chdir", "/work", "--clearenv",
@@ -335,27 +429,65 @@ class Sandbox:
                 "--setenv", "HOME", "/tmp",
                 "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
                 "/bin/bash", "-lc", command]
-        proc = subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env={"PATH": "/usr/bin:/bin"}, start_new_session=True,
-            preexec_fn=self._apply_rlimits)
+        try:
+            proc = subprocess.Popen(
+                argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                env={"PATH": "/usr/bin:/bin"}, start_new_session=True,
+                pass_fds=[info_w], preexec_fn=self._apply_rlimits)
+        except BaseException:
+            os.close(info_r)
+            os.close(info_w)
+            raise
+        os.close(info_w)
         pgid = proc.pid
+        # --info-fd entrega child-pid (pid 1 no host) e o inode do
+        # namespace PID antes do exec; sem isso não há contenção
+        # verificável de descendente setsid -> fail-closed.
+        child_pid: int | None = None
+        pid_namespace: int | None = None
+        info_buf = b""
+        os.set_blocking(info_r, False)
+        info_deadline = started + 5.0
+        while time.monotonic() < info_deadline:
+            ready, _, _ = select.select([info_r], [], [], 0.05)
+            if ready:
+                chunk = os.read(info_r, 4096)
+                if not chunk:
+                    break
+                info_buf += chunk
+                try:
+                    info = json.loads(info_buf)
+                except ValueError:
+                    continue
+                child_pid = int(info["child-pid"])
+                pid_namespace = int(info["pid-namespace"])
+                break
+            if proc.poll() is not None and not info_buf:
+                break
+        os.close(info_r)
         tail = bytearray()
         total = 0
         reason: str | None = None
+        if pid_namespace is None:
+            reason = "NAMESPACE_UNVERIFIABLE (sem --info-fd do bwrap)"
         assert proc.stdout is not None
         fd = proc.stdout.fileno()
         os.set_blocking(fd, False)
         deadline = started + self.timeout_seconds
+        last_storage_check = 0.0
+        storage = (0, 0)
         try:
-            while True:
+            while reason is None:
                 now = time.monotonic()
                 if now >= deadline:
                     reason = f"TIMEOUT após {self.timeout_seconds}s"
                     break
                 ready, _, _ = select.select([fd], [], [], 0.02)
                 if ready:
-                    chunk = os.read(fd, 65536)
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except BlockingIOError:
+                        chunk = b""
                     if chunk:
                         total += len(chunk)
                         tail += chunk
@@ -365,20 +497,11 @@ class Sandbox:
                             reason = (f"OUTPUT_LIMIT {total} > "
                                       f"{self.max_output_bytes} bytes")
                             break
-                        continue
-                    if proc.poll() is not None:
+                    elif proc.poll() is not None:
                         break
                 elif proc.poll() is not None:
-                    # Drena o resto sem bloquear.
-                    chunk = os.read(fd, 65536)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    tail += chunk
-                    if len(tail) > MAX_OUTPUT_CHARS:
-                        del tail[:-MAX_OUTPUT_CHARS]
-                    continue
-                procs, rss, cpu = self._group_stats(pgid)
+                    break
+                procs, rss, cpu = self._namespace_stats(pid_namespace)
                 if procs > self.max_processes:
                     reason = (f"PROCESS_LIMIT {procs} > "
                               f"{self.max_processes}")
@@ -389,17 +512,76 @@ class Sandbox:
                 if cpu > self.cpu_seconds:
                     reason = f"CPU_LIMIT {cpu:.1f}s > {self.cpu_seconds}s"
                     break
-        finally:
-            if reason is not None or proc.poll() is None:
+                if now - last_storage_check >= 0.05:
+                    last_storage_check = now
+                    used, inodes, verifiable = self._storage_usage(
+                        child_pid)
+                    storage = (used, inodes)
+                    if not verifiable:
+                        reason = ("STORAGE_UNVERIFIABLE (diretório "
+                                  "ilegível esconde /work ou /tmp)")
+                        break
+                    if used > self.max_storage_bytes:
+                        reason = (f"STORAGE_LIMIT {used} > "
+                                  f"{self.max_storage_bytes} bytes "
+                                  "(/work + /tmp)")
+                        break
+                    if inodes > self.max_inodes:
+                        reason = (f"INODE_LIMIT {inodes} > "
+                                  f"{self.max_inodes} (/work + /tmp)")
+                        break
+            # Drena saída já disponível sem bloquear em descendente
+            # que segurou o pipe.
+            while True:
+                ready, _, _ = select.select([fd], [], [], 0)
+                if not ready:
+                    break
                 try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    break
+                total += len(chunk)
+                tail += chunk
+                if len(tail) > MAX_OUTPUT_CHARS:
+                    del tail[:-MAX_OUTPUT_CHARS]
+                if reason is None and total > self.max_output_bytes:
+                    reason = (f"OUTPUT_LIMIT {total} > "
+                              f"{self.max_output_bytes} bytes")
+                    break
+            # Escrita rápida + exit entre polls não escapa: confere
+            # /work (persiste) antes de aceitar o resultado; /tmp
+            # já morreu com o namespace se o bwrap saiu.
+            if reason is None:
+                used, inodes, verifiable = self._storage_usage(child_pid)
+                storage = (used, inodes)
+                if not verifiable:
+                    reason = ("STORAGE_UNVERIFIABLE (diretório "
+                              "ilegível esconde /work ou /tmp)")
+                elif used > self.max_storage_bytes:
+                    reason = (f"STORAGE_LIMIT {used} > "
+                              f"{self.max_storage_bytes} bytes "
+                              "(/work + /tmp)")
+                elif inodes > self.max_inodes:
+                    reason = (f"INODE_LIMIT {inodes} > "
+                              f"{self.max_inodes} (/work + /tmp)")
+        finally:
+            # Contenção: nenhum descendente sobrevive ao verify,
+            # nem setsid desanexado após exit normal do comando.
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            self._kill_namespace(pid_namespace)
             try:
                 exit_code = proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                self._kill_namespace(pid_namespace)
                 exit_code = proc.wait()
+            # Segunda passada: membro que nasceu durante o kill.
+            self._kill_namespace(pid_namespace)
             proc.stdout.close()
         out = tail.decode(errors="replace")
         if reason is None and exit_code in (-signal.SIGXCPU,
@@ -407,17 +589,21 @@ class Sandbox:
             reason = f"CPU_LIMIT {self.cpu_seconds}s (RLIMIT_CPU)"
         if reason is not None:
             exit_code = 124
-            out += f"\n{reason} (grupo morto)"
+            out += f"\n{reason} (namespace morto)"
         return {"exit_code": exit_code, "sandbox_mode": self.mode,
                 "network": "isolated",
                 "env": "clean (sem segredos)",
                 "duration_seconds": round(time.monotonic() - started, 3),
                 "output_bytes": total,
+                "storage_bytes": storage[0],
+                "inodes": storage[1],
                 "limit_exceeded": reason,
                 "limits": {"cpu_seconds": self.cpu_seconds,
                            "memory_bytes": self.memory_bytes,
                            "max_processes": self.max_processes,
-                           "max_output_bytes": self.max_output_bytes},
+                           "max_output_bytes": self.max_output_bytes,
+                           "max_storage_bytes": self.max_storage_bytes,
+                           "max_inodes": self.max_inodes},
                 "log_tail": out[-MAX_OUTPUT_CHARS:]}
 
 

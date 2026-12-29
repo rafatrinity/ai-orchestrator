@@ -178,7 +178,10 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     acima do pior caso reservado, seguintes cobram integral;
     orçamento de 1 request chama uma vez), reserva atômica de pior caso,
     `maxOutputTokens` imposto, teto de requests por papel; sem
-    autorização/teto, não chama). Verify que não fica verde é
+    autorização/teto, não chama; reserva viva anterior à schema
+    v6 migra com `authorized_calls=1` — pode já ter consumido
+    chamada sem `authorize_call`, e a próxima não vira "1ª"
+    subcobrada). Verify que não fica verde é
     outcome distinto `verify_failed` (sem PR/review), com
     evidência registrada na missão e entregue ao revisor. Ferramentas só da allowlist
     `tools.allowed` do perfil, impostas no código: conteúdo de
@@ -191,9 +194,16 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     descartável, sem shell livre/push/merge. `run_verify` roda só
     o comando do perfil, env limpo sem segredos, timeout, saída
     em streaming com teto de bytes (kill do grupo ao estourar),
-    rlimits de CPU/memória/arquivo e watchdog do grupo de
-    processos (processos/RSS/CPU via /proc, killpg no teto ou
-    timeout — fork/output/memory bomb não roda solto), sempre
+    rlimits de CPU/memória/arquivo e watchdog do namespace PID
+    inteiro (processos/RSS/CPU via /proc pelo inode do namespace
+    do `--info-fd` — descendente `setsid` não escapa das
+    estatísticas nem do kill, e nenhum descendente sobrevive ao
+    verify) + quota agregada de armazenamento/inodes de
+    `/work` + `/tmp` (tmpfs com `--size` como teto duro, watchdog
+    somando bytes alocados/inodes dos dois lados, diretório
+    ilegível é não-verificável e mata fail-closed — arquivo
+    individual abaixo do `RLIMIT_FSIZE` não enche disco/RAM em
+    agregado), sempre
     sob bubblewrap (rede isolada, FS
     somente-leitura exceto worktree/`/tmp`); sem bubblewrap,
     recusa fail-closed — sem fallback de processo. Famílias/rodada/head do review vêm do motor,

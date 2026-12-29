@@ -1,7 +1,9 @@
 """Harness #4: sandbox, allowlist, governança, Gemini fake HTTP."""
 import json
 import os
+import sqlite3
 import subprocess
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -450,3 +452,110 @@ class Round3BlockersTest(unittest.TestCase):
             box.__exit__()
         self.assertEqual(result["exit_code"], 124, result)
         self.assertLess(result["duration_seconds"], 10)
+
+    def test_b2_aggregate_storage_work_plus_tmp_killed(self):
+        # Cada arquivo abaixo de max_file_bytes; o AGREGADO
+        # /work + /tmp estoura a quota (watchdog, não RLIMIT_FSIZE).
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\n"
+            "python3 - <<'EOF'\n"
+            "import time\n"
+            "for base in ('/tmp/blob', 'blob'):\n"
+            "    for i in range(10):\n"
+            "        try:\n"
+            "            open(f'{base}{i}', 'wb').write(b'x' * 400000)\n"
+            "        except OSError:\n"
+            "            pass  # tmpfs --size cheio; watchdog decide\n"
+            "time.sleep(30)\n"
+            "EOF\n",
+            timeout_seconds=20, max_storage_bytes=2 * 1024 * 1024,
+            max_file_bytes=1024 * 1024)
+        try:
+            result = box.run_verify()
+        finally:
+            box.__exit__()
+        self.assertEqual(result["exit_code"], 124, result)
+        self.assertIn("STORAGE_LIMIT", result["limit_exceeded"])
+        self.assertLess(result["duration_seconds"], 10)
+
+    def test_b2_inode_flood_in_tmp_killed(self):
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\n"
+            "python3 -c \""
+            "import time;"
+            "[open(f'/tmp/f{i}','w').close() for i in range(500)];"
+            "time.sleep(30)\"\n",
+            timeout_seconds=20, max_inodes=100)
+        try:
+            result = box.run_verify()
+        finally:
+            box.__exit__()
+        self.assertEqual(result["exit_code"], 124, result)
+        self.assertIn("INODE_LIMIT", result["limit_exceeded"])
+        self.assertLess(result["duration_seconds"], 10)
+
+    def test_b2_setsid_descendants_counted_and_killed(self):
+        # setsid troca pgid/session: watchdog/kill por grupo não
+        # via. Namespace PID conta e mata todos.
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\n"
+            "for i in $(seq 1 20); do setsid sleep 30 & done\n"
+            "sleep 30\n",
+            timeout_seconds=20, max_processes=8)
+        try:
+            result = box.run_verify()
+        finally:
+            box.__exit__()
+        self.assertEqual(result["exit_code"], 124, result)
+        self.assertIn("PROCESS_LIMIT", result["limit_exceeded"])
+        self.assertLess(result["duration_seconds"], 10)
+
+    def test_b2_setsid_descendant_does_not_survive_verify(self):
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\n"
+            "setsid bash -c 'sleep 1; touch /work/escaped' &\n"
+            "echo ok\n",
+            timeout_seconds=20)
+        try:
+            result = box.run_verify()
+            self.assertEqual(result["exit_code"], 0, result)
+            time.sleep(1.5)
+            self.assertFalse((box.worktree / "escaped").exists())
+        finally:
+            box.__exit__()
+
+    def test_migration_v5_live_reservation_authorized_calls(self):
+        # Banco v5 real (sem a coluna) com reserva viva e outra
+        # reconciliada: viva migra authorized_calls=1 (pode já ter
+        # consumido chamada sem authorize_call; próxima não é a
+        # "1ª" subcobrada), reconciliada fica 0.
+        db = Path(self.tmp.name) / "v5.sqlite3"
+        store = Store(db)
+        store.create_task("t1", run_id="t1:create",
+                          repo=self.profile.repository)
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "INSERT INTO budget_reservations (lease_id, task_id,"
+            " channel_id, reserved_rounds, reserved_requests,"
+            " reserved_tokens, created_at, reconciled_at)"
+            " VALUES ('live', 't1', 'gemini-api', 0, 1, 1000, 1.0,"
+            " NULL), ('done', 't1', 'gemini-api', 0, 1, 1000, 1.0,"
+            " 2.0)")
+        conn.execute(
+            "ALTER TABLE budget_reservations"
+            " DROP COLUMN authorized_calls")
+        conn.execute(
+            "UPDATE schema_meta SET value='5'"
+            " WHERE key='schema_version'")
+        conn.commit()
+        conn.close()
+        store.close()
+        migrated = Store(db)
+        try:
+            self.assertEqual(migrated.schema_version, 6)
+            rows = dict(migrated._conn.execute(
+                "SELECT lease_id, authorized_calls"
+                " FROM budget_reservations").fetchall())
+            self.assertEqual(rows, {"live": 1, "done": 0})
+        finally:
+            migrated.close()
