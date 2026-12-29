@@ -102,8 +102,9 @@ class GeminiAdapterTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def adapter(self, transport):
-        return GeminiAdapter(repo_path=self.repo, profile=self.profile,
-                             transport=transport)
+        return GeminiAdapter.simulated(
+            repo_path=self.repo, profile=self.profile,
+            transport=transport)
 
     def test_author_self_verify_and_usage(self):
         calls = []
@@ -199,8 +200,9 @@ class GeminiAdapterTest(unittest.TestCase):
         runner.create("m1", self.profile.repository, 4)
         result = runner.run("m1")
         self.assertEqual(result["state"], "ESCALATED", result)  # revisor fake
-        self.assertEqual(result["cost"]["tokens"], 77)
-        self.assertEqual(result["cost"]["fake_tokens"], 1000)
+        # Transporte injetado = simulado: custo não é real.
+        self.assertEqual(result["cost"]["tokens"], 0)
+        self.assertEqual(result["cost"]["fake_tokens"], 1077)
         self.assertTrue(result["evidence"]["self_verification"])
         store.close()
 
@@ -217,8 +219,9 @@ class ReviewRound2Test(unittest.TestCase):
         self.tmp.cleanup()
 
     def adapter(self, transport):
-        return GeminiAdapter(repo_path=self.repo, profile=self.profile,
-                             transport=transport)
+        return GeminiAdapter.simulated(
+            repo_path=self.repo, profile=self.profile,
+            transport=transport)
 
     def test_rev001_canonical_governance_bypasses_denied(self):
         with Sandbox(self.repo, self.profile) as box:

@@ -258,7 +258,13 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     do núcleo (`mission._real_adapter_types`: só classe concreta
     listada, tipo exato — atributo autodeclarado não basta,
     subclasse do fake ou de adaptador real e desconhecido são
-    simulados; fake sob canal real continua fake) somada ao
+    simulados; fake sob canal real continua fake; e a
+    proveniência do transporte conta: adaptador real só nasce da
+    factory de produção do núcleo (`GeminiAdapter.production()`,
+    transporte do cofre) — transporte injetado
+    (`simulated()`) ou trocado pós-factory marca a execução como
+    simulada na chamada, e trocar de volta não apaga; construção
+    direta sem factory é recusada) somada ao
     canal fake registrado: autor ou
     revisor fake com `APPROVED` escala para humano com motivo
     explícito — `READY_TO_MERGE` exige autor e revisor reais de

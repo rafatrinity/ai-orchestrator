@@ -784,27 +784,76 @@ def _retry_after(headers: dict[str, str], payload: dict) -> float | None:
     return float(match.group(1)) if match else None
 
 
-@dataclass
+# Proveniência do transporte (PR #34 rodada 3): só a factory de
+# produção do núcleo liga o transporte real (cofre/surrogate).
+# Transporte injetado é simulação por construção — nunca herda a
+# identidade real da classe. Token privado: construção direta sem
+# factory é recusada.
+_FACTORY_TOKEN = object()
+_TRUSTED_TRANSPORT = _surrogate_transport
+
+
 class GeminiAdapter:
     """Autor/revisor Gemini API com auto-verificação registrada.
 
     Implementação real concreta do registro confiável do núcleo
-    (``mission._real_adapter_types``); identidade não é atributo
-    autodeclarado.
+    (``mission._real_adapter_types``) **só** via ``production()``:
+    transporte injetado (``simulated()``) ou trocado depois marca a
+    execução como simulada e nunca fecha gate.
     """
 
-    repo_path: Path
-    profile: Profile
-    model: str = DEFAULT_MODEL
-    transport: Transport = _surrogate_transport
-    self_verify_rounds: int = 2
-    verify_timeout_seconds: float = 300.0
-    max_output_tokens: int = 8192
-    calls: int = 0
-    _tokens: int = field(default=0, repr=False)
-    _usage_unknown: bool = field(default=False, repr=False)
+    def __init__(self, repo_path: Path, profile: Profile,
+                 model: str = DEFAULT_MODEL,
+                 self_verify_rounds: int = 2,
+                 verify_timeout_seconds: float = 300.0,
+                 max_output_tokens: int = 8192, *,
+                 _token: object = None,
+                 _transport: Transport | None = None,
+                 _provenance: str = "untrusted") -> None:
+        if _token is not _FACTORY_TOKEN:
+            raise HarnessError(
+                "GeminiAdapter só via factory do núcleo: "
+                "production() (real) ou simulated(transport)")
+        self.repo_path = repo_path
+        self.profile = profile
+        self.model = model
+        self.transport: Transport = _transport or _TRUSTED_TRANSPORT
+        self.self_verify_rounds = self_verify_rounds
+        self.verify_timeout_seconds = verify_timeout_seconds
+        self.max_output_tokens = max_output_tokens
+        self.calls = 0
+        self._tokens = 0
+        self._usage_unknown = False
+        self._provenance = _provenance
+        self._simulated_calls = False
+        self._validate()
 
-    def __post_init__(self) -> None:
+    @classmethod
+    def production(cls, repo_path: Path, profile: Profile,
+                   **kwargs: Any) -> "GeminiAdapter":
+        """Único caminho real: transporte do cofre do núcleo."""
+        return cls(repo_path, profile, _token=_FACTORY_TOKEN,
+                   _transport=_TRUSTED_TRANSPORT,
+                   _provenance="production", **kwargs)
+
+    @classmethod
+    def simulated(cls, repo_path: Path, profile: Profile,
+                  transport: Transport,
+                  **kwargs: Any) -> "GeminiAdapter":
+        """Transporte injetado (teste): execução simulada sempre."""
+        return cls(repo_path, profile, _token=_FACTORY_TOKEN,
+                   _transport=transport, _provenance="simulated",
+                   **kwargs)
+
+    @property
+    def trusted_production(self) -> bool:
+        """Proveniência p/ o gate: factory real + transporte exato
+        do núcleo + nenhuma chamada simulada nesta execução."""
+        return (self._provenance == "production"
+                and self.transport is _TRUSTED_TRANSPORT
+                and not self._simulated_calls)
+
+    def _validate(self) -> None:
         if family_for_model(self.model) != "google":
             raise HarnessError(f"modelo não é da família google: {self.model}")
         if not 1 <= self.self_verify_rounds <= 2:
@@ -839,6 +888,10 @@ class GeminiAdapter:
         except Exception:
             return "budget_exceeded", "", None
         self.calls += 1
+        if self.transport is not _TRUSTED_TRANSPORT:
+            # Troca pós-factory também simula: marca na chamada,
+            # trocar de volta antes do gate não apaga.
+            self._simulated_calls = True
         try:
             status, payload, headers = self.transport(
                 self.model, prompt, self.max_output_tokens)
@@ -882,6 +935,7 @@ class GeminiAdapter:
 
     def author(self, ctx: dict[str, Any]) -> AuthorResult:
         self.calls, self._tokens, self._usage_unknown = 0, 0, False
+        self._simulated_calls = False
         issue = ctx.get("issue") or {}
         evidence: dict[str, Any] = {
             "self_verification": [], "sandbox": None,
@@ -979,6 +1033,7 @@ class GeminiAdapter:
 
     def review(self, ctx: dict[str, Any]) -> ReviewResult:
         self.calls, self._tokens, self._usage_unknown = 0, 0, False
+        self._simulated_calls = False
         prompt = (
             "Você é revisor adversarial. Responda SOMENTE JSON "
             "{\"verdict\": \"APPROVED\"|\"CHANGES_REQUESTED\", "

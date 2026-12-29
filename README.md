@@ -75,7 +75,8 @@ da chamada; `head_sha` é sempre SHA completo de 40 hex.
 issue → autor (gateway) → branch/PR idempotentes → CI no head →
 revisor de família distinta → review estruturado → gate. Canal
 fake nunca fecha o gate (#30, identidade de execução pelo
-registro confiável do núcleo — só adaptador real concreto, tipo
+registro confiável do núcleo — só adaptador real concreto via
+factory de produção (transporte injetado/trocado é simulado), tipo
 exato; atributo autodeclarado e subclasse do fake não bastam):
 simulação
 aprovada escala para

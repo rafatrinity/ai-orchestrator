@@ -1,7 +1,11 @@
 """Walking skeleton fake ponta a ponta (issue #16)."""
 
+import contextlib
 import json
 import os
+import sys
+import types
+import urllib.request
 import subprocess
 import tempfile
 import unittest
@@ -517,21 +521,54 @@ class PreMissionGateTest(unittest.TestCase):
         return repo
 
     def _real_adapter(self, review_items=None):
-        # Implementação real concreta do registro (GeminiAdapter,
-        # tipo exato); transporte injetado só evita rede no teste.
-        def transport(model, prompt, max_output_tokens):
-            if "revisor adversarial" in prompt:
-                text = json.dumps({
-                    "verdict": "APPROVED", "docs_sync": "SYNCED",
-                    "items": review_items or []})
+        # Rodada 3: real só via factory de produção do núcleo.
+        # Rede é stubada ABAIXO do transporte confiável
+        # (_stub_gemini_network), nunca injetando transporte.
+        self._review_items = review_items
+        return GeminiAdapter.production(
+            repo_path=self._repo(), profile=self.profile)
+
+    @contextlib.contextmanager
+    def _stub_gemini_network(self):
+        items = getattr(self, "_review_items", None)
+
+        class _Resp:
+            status = 200
+            headers = {}
+            def __init__(self, payload): self._payload = payload
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        class _Opener:
+            def open(self, request, timeout=None):
+                prompt = json.loads(request.data)["contents"][0][
+                    "parts"][0]["text"]
+                if "revisor adversarial" in prompt:
+                    text = json.dumps({
+                        "verdict": "APPROVED", "docs_sync": "SYNCED",
+                        "items": items or []})
+                else:
+                    text = json.dumps({
+                        "summary": "real",
+                        "files": {"hello.py": "VALUE = 2\n"},
+                        "risks": []})
+                return _Resp(_payload(text))
+
+        fake_creds = types.SimpleNamespace(
+            add_surrogate_to_request=lambda *a, **k: None,
+            read_json_response=lambda r: r._payload)
+        old_mod = sys.modules.get("dynamic_credentials")
+        old_build = urllib.request.build_opener
+        sys.modules["dynamic_credentials"] = fake_creds
+        urllib.request.build_opener = lambda *a, **k: _Opener()
+        try:
+            yield
+        finally:
+            urllib.request.build_opener = old_build
+            if old_mod is None:
+                sys.modules.pop("dynamic_credentials", None)
             else:
-                text = json.dumps({
-                    "summary": "real",
-                    "files": {"hello.py": "VALUE = 2\n"},
-                    "risks": []})
-            return 200, _payload(text), {}
-        return GeminiAdapter(repo_path=self._repo(),
-                             profile=self.profile, transport=transport)
+                sys.modules["dynamic_credentials"] = old_mod
 
     def _real_runner(self, *, verifier=None, changed=None,
                      fake_under_real=False, review_items=None):
@@ -571,10 +608,36 @@ class PreMissionGateTest(unittest.TestCase):
         # Subclasse do fake declarando "real": simulada.
         self.assertTrue(_is_simulated_execution(
             real_channel, _FakeDeclaringReal()))
-        # Subclasse do adaptador real: tipo não é o concreto.
+        # Subclasse do adaptador real: sem factory do núcleo nem
+        # constrói; e tipo não é o concreto do registro.
+        with self.assertRaises(Exception):
+            _GeminiSubclass(repo_path=self._repo(),
+                            profile=self.profile)
+        # Transporte injetado na classe real = simulado (rodada 3).
+        injected = GeminiAdapter.simulated(
+            repo_path=self._repo(), profile=self.profile,
+            transport=lambda m, p, o: (200, _payload("{}"), {}))
         self.assertTrue(_is_simulated_execution(
-            real_channel, _GeminiSubclass(
-                repo_path=self._repo(), profile=self.profile)))
+            real_channel, injected))
+        # Construção direta sem factory: recusada.
+        with self.assertRaises(Exception):
+            GeminiAdapter(repo_path=self._repo(),
+                          profile=self.profile)
+        # Troca de transporte pós-factory simula a execução e
+        # trocar de volta não apaga a marca da chamada.
+        swapped = self._real_adapter()
+        trusted = swapped.transport
+        swapped.transport = lambda m, p, o: (
+            200, _payload(json.dumps({
+                "verdict": "APPROVED", "docs_sync": "SYNCED",
+                "items": []})), {})
+        swapped.review({"author_family": "google",
+                        "reviewer_family": "openai", "round": 1,
+                        "head_sha": "a" * 40,
+                        "authorize_call": lambda cost_tokens: None})
+        swapped.transport = trusted
+        self.assertTrue(_is_simulated_execution(
+            real_channel, swapped))
         # Canal fake simula até adaptador real concreto.
         self.assertTrue(_is_simulated_execution(
             channel, self._real_adapter()))
@@ -582,7 +645,8 @@ class PreMissionGateTest(unittest.TestCase):
     def test_real_channels_can_reach_ready_to_merge(self):
         runner = self._real_runner()
         runner.create("real1", REPO, 16)
-        result = runner.run("real1")
+        with self._stub_gemini_network():
+            result = runner.run("real1")
         self.assertEqual(result["state"], "READY_TO_MERGE", result)
         self.assertFalse(result["cost"]["simulated"])
         self.assertEqual(result["cost"]["requests"], 2)
@@ -634,7 +698,8 @@ class PreMissionGateTest(unittest.TestCase):
                 "commit_sha": "c" * 40,
             }])
         runner.create("ev1", REPO, 16)
-        result = runner.run("ev1", max_steps=6)
+        with self._stub_gemini_network():
+            result = runner.run("ev1", max_steps=6)
         self.assertNotEqual(result["state"], "READY_TO_MERGE", result)
         reasons = " ".join(result["gate_reasons"])
         self.assertIn("commit inexistente", reasons)
@@ -644,7 +709,8 @@ class PreMissionGateTest(unittest.TestCase):
         runner = self._real_runner(
             changed=["orchestrator/mission.py", "README.md"])
         runner.create("ev2", REPO, 16)
-        result = runner.run("ev2")
+        with self._stub_gemini_network():
+            result = runner.run("ev2")
         self.assertEqual(result["state"], "READY_TO_MERGE", result)
 
 

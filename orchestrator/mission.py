@@ -73,10 +73,15 @@ def _is_simulated_execution(channel: Any, adapter: Any) -> bool:
 
     Simulado se o canal é fake OU o adaptador que executou não é
     implementação real concreta do registro do núcleo
-    (``_real_adapter_types``, tipo exato).
+    (``_real_adapter_types``, tipo exato) OU a proveniência do
+    transporte não é a factory de produção do núcleo (rodada 3:
+    GeminiAdapter com transporte injetado/trocado é simulado,
+    mesmo sendo a classe real).
     """
-    return _is_fake_channel(channel) or \
-        type(adapter) not in _real_adapter_types()
+    if _is_fake_channel(channel) or \
+            type(adapter) not in _real_adapter_types():
+        return True
+    return getattr(adapter, "trusted_production", False) is not True
 
 
 class _ClientEvidenceVerifier:
@@ -1063,7 +1068,7 @@ def main(argv: list[str] | None = None) -> int:
         # Autor real: fake-google fora; revisor fake-anthropic fica
         # como família distinta supervisionada até outro adaptador real.
         runner.gateway.set_disabled("fake-google", True)
-        runner.adapters["gemini-api"] = GeminiAdapter(
+        runner.adapters["gemini-api"] = GeminiAdapter.production(
             repo_path=Path(args.repo_path), profile=profile)
     try:
         if args.command == "create":
