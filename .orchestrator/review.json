@@ -1,170 +1,19 @@
 {
-  "verdict": "APPROVED",
+  "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 4,
+  "round": 1,
   "docs_sync": "SYNCED",
-  "head_sha": "a8456c9254d19efb96c018d3511794b1a9c63236",
+  "head_sha": "1d8997a6c74aaede85f4c87bfa0b30b6369de5c4",
   "items": [
     {
       "id": "REV-001",
-      "severity": "BLOCKER",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "rodada só consumida em review concluído; falha actual_rounds=0",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-002",
-      "severity": "BLOCKER",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "sem adaptador reconcilia reserva a zero",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-003",
-      "severity": "BLOCKER",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "checkpoint autor antes dos efeitos; retomada sem rechamar/recobrar",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-004",
-      "severity": "BLOCKER",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "checkpoint review/gate/rodada atômico no store",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-005",
       "severity": "IMPROVEMENT",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "CI reconsultado no head antes do revisor e do gate",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-006",
-      "severity": "IMPROVEMENT",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "inspect head_sha fonte única: tarefa no store",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-007",
-      "severity": "IMPROVEMENT",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "ESCALATED de IN_PROGRESS/RETEST com retomada segura",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-008",
-      "severity": "IMPROVEMENT",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "exceção do adaptador vira outcome=error e reroteia",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-009",
-      "severity": "IMPROVEMENT",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "fake persistido no finally mesmo em exceção",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-010",
-      "severity": "IMPROVEMENT",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "pr_number fake sequencial sem colisão",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
-    },
-    {
-      "id": "REV-011",
-      "severity": "BLOCKER",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "CI vermelho limpa pending_author antes IN_PROGRESS; transição CI consome checkpoint",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
-    },
-    {
-      "id": "REV-012",
-      "severity": "BLOCKER",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "checkpoint bruto review antes record_outcome/CI; interrupção retoma sem rechamar",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
-    },
-    {
-      "id": "REV-013",
-      "severity": "BLOCKER",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "CI não verde aguarda no checkpoint bruto/checkpoint sem queimar rodada",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
-    },
-    {
-      "id": "REV-014",
-      "severity": "IMPROVEMENT",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "WAITING_REVIEWER exclui canais falhos da rodada no peek",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
-    },
-    {
-      "id": "REV-015",
-      "severity": "IMPROVEMENT",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "revisor família do autor reconcilia reserva a zero antes liberar",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
-    },
-    {
-      "id": "REV-016",
-      "severity": "BLOCKER",
-      "category": "mission",
-      "location": "orchestrator/mission.py",
-      "description": "lease inexistente (cleanup) ou expirada reconcilia orçamento idempotente + release; resume sem rechamar",
-      "suggested_fix": "corrigido; confirmado na rodada 4",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "a8456c9254d19efb96c018d3511794b1a9c63236"
+      "category": "harness",
+      "location": "orchestrator/harness.py",
+      "description": "aguardando revisão cruzada rodada 1 do harness Gemini+sandbox",
+      "suggested_fix": "revisar adversarialmente sandbox/allowlist/injection/usage",
+      "disposition": "PENDING"
     }
   ]
 }
