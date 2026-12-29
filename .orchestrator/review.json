@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad",
+  "head_sha": "909703b56067858d695bb599ba5d13d368541d6e",
   "items": [
     {
       "id": "REV-001",
@@ -51,20 +51,40 @@
       "severity": "IMPROVEMENT",
       "category": "review",
       "location": "providers.py _rate_blocked_until",
-      "description": "next_available pelo uso mais antigo prometia liberacao cedo demais",
-      "suggested_fix": "Instante exato por expiracao acumulada + teste",
+      "description": "next_available pelo uso mais antigo prometia liberacao cedo demais; rodada 2: custo sozinho acima do limite tambem prometia liberacao",
+      "suggested_fix": "Instante exato por expiracao acumulada; custo>limite sem next_available_at + testes",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
     },
     {
       "id": "REV-006",
       "severity": "IMPROVEMENT",
       "category": "review",
-      "location": "providers.py acquire",
-      "description": "provider_usage crescia sem limite",
-      "suggested_fix": "Podar uso alem da janela RPD no acquire",
+      "location": "providers.py acquire / store.py record_gate",
+      "description": "provider_usage crescia sem limite; rodada 2: record_gate lia tarefa fora da transacao de escrita",
+      "suggested_fix": "Podar uso alem da janela RPD; record_gate com BEGIN IMMEDIATE e leitura dentro da transacao + teste",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+    },
+    {
+      "id": "REV-007",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "providers.py _rate_blocked_until",
+      "description": "Consulta de uso sem agrupar created_at iguais",
+      "suggested_fix": "GROUP BY created_at com SUM + teste de grupo",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+    },
+    {
+      "id": "REV-008",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "families.py family_for_model",
+      "description": "Modelo host/autor/modelo (groq/openai/gpt-oss) recusado",
+      "suggested_fix": "Aceitar 3 segmentos so com host agregador conhecido + testes de spoof",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
     }
   ]
 }
