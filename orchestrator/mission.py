@@ -124,6 +124,10 @@ class _ClientEvidenceVerifier:
     def check_conclusions(self, sha: str) -> dict[str, str | None]:
         return self._call("checks", sha)
 
+    def round_cap_exception_comment(
+            self, comment_id: int) -> dict[str, Any] | None:
+        return self._call("round_cap_exception_comment", comment_id)
+
 
 class MissionError(RuntimeError):
     """Missão inválida ou adaptador/cliente fora do contrato."""
@@ -1325,7 +1329,8 @@ class MissionRunner:
             self.github, self.profile.repository)
         reasons.extend(evidence_reasons(
             review, verifier, head_sha=data["head_sha"],
-            required_checks=list(self.profile.required_checks)))
+            required_checks=list(self.profile.required_checks),
+            pr_number=data.get("pr_number")))
         changed = None
         changed_fn = getattr(self.github, "changed_paths", None)
         if changed_fn is not None:

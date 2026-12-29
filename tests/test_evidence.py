@@ -7,8 +7,10 @@ from orchestrator.evidence import (
     GitHubEvidenceVerifier,
     docs_sync_reasons,
     evidence_reasons,
+    normalize_issue_comment,
     normalize_repo_path,
     parse_nul_paths,
+    round_cap_exception_reasons,
 )
 from orchestrator.store import Store, StoreError
 
@@ -35,11 +37,16 @@ def item(disposition, **extra):
 
 
 class FakeVerifier:
-    def __init__(self, commits=None, ancestors=None, issues=None, checks=None):
+    def __init__(self, commits=None, ancestors=None, issues=None, checks=None,
+                 comments=None):
         self.commits = commits or {}
         self.ancestors = ancestors or set()
         self.issues = issues or set()
         self.checks = checks or {}
+        self.comments = comments or {}
+
+    def round_cap_exception_comment(self, comment_id):
+        return self.comments.get(comment_id)
 
     def resolve_commit(self, sha):
         return self.commits.get(sha)
@@ -110,6 +117,87 @@ class EvidenceTest(unittest.TestCase):
         reasons = evidence_reasons(r, Boom(), head_sha=HEAD,
                                    required_checks=["verify"])
         self.assertTrue(any("fail-closed" in x for x in reasons), reasons)
+
+
+def cap_review():
+    r = review([])
+    r["round"] = 6
+    r["round_cap_exception"] = {
+        "authorized_by": "Rafael", "date": "2026-12-29",
+        "reason": "rodada extra", "ref": "PR #35", "max_round": 6,
+        "evidence": {"type": "github_issue_comment",
+                     "pr_number": 35, "comment_id": 8203338496},
+    }
+    return r
+
+
+def owner_comment(**over):
+    comment = {
+        "login": "rafatrinity", "author_association": "OWNER",
+        "issue_number": 35, "repo_owner": "rafatrinity",
+        "body": "autorizo <!-- round-cap-exception: max_round=6 -->",
+    }
+    comment.update(over)
+    return comment
+
+
+class RoundCapExceptionEvidenceTest(unittest.TestCase):
+    """REV-008: exceção autodeclarada não concede rodada extra."""
+
+    def test_owner_comment_in_pr_with_marker_passes(self):
+        v = FakeVerifier(comments={8203338496: owner_comment()})
+        self.assertEqual(round_cap_exception_reasons(
+            cap_review(), v, pr_number=35), [])
+        self.assertEqual(evidence_reasons(
+            cap_review(), v, head_sha=HEAD,
+            required_checks=["verify"], pr_number=35), [])
+
+    def test_no_exception_nothing_to_verify(self):
+        self.assertEqual(round_cap_exception_reasons(
+            review([]), FakeVerifier(), pr_number=None), [])
+
+    def test_missing_or_unverifiable_evidence_blocks(self):
+        # Comentário inexistente.
+        self.assertTrue(round_cap_exception_reasons(
+            cap_review(), FakeVerifier(), pr_number=35))
+        # Sem PR informado / evidência de outro PR.
+        v = FakeVerifier(comments={8203338496: owner_comment()})
+        self.assertTrue(round_cap_exception_reasons(
+            cap_review(), v, pr_number=None))
+        self.assertTrue(round_cap_exception_reasons(
+            cap_review(), v, pr_number=36))
+        # Evidence ausente/malformada no review.
+        r = cap_review()
+        del r["round_cap_exception"]["evidence"]
+        self.assertTrue(round_cap_exception_reasons(
+            r, v, pr_number=35))
+        # Verificador sem o método / erro de consulta: fail-closed.
+        class NoMethod:
+            pass
+        self.assertTrue(round_cap_exception_reasons(
+            cap_review(), NoMethod(), pr_number=35))
+
+        class Boom(FakeVerifier):
+            def round_cap_exception_comment(self, comment_id):
+                raise EvidenceError("api fora")
+        reasons = round_cap_exception_reasons(
+            cap_review(), Boom(), pr_number=35)
+        self.assertTrue(any("fail-closed" in x for x in reasons), reasons)
+
+    def test_wrong_author_association_pr_or_marker_blocks(self):
+        for over in (
+            {"login": "outra-pessoa"},
+            {"author_association": "MEMBER"},
+            {"author_association": "COLLABORATOR"},
+            {"issue_number": 34},
+            {"issue_number": None},
+            {"body": "comentário qualquer do owner"},
+            {"body": "round-cap-exception: max_round=7"},
+        ):
+            v = FakeVerifier(
+                comments={8203338496: owner_comment(**over)})
+            self.assertTrue(round_cap_exception_reasons(
+                cap_review(), v, pr_number=35), over)
 
 
 class DocsSyncTest(unittest.TestCase):
@@ -243,6 +331,38 @@ class GitHubVerifierTest(unittest.TestCase):
             self.assertIsNone(v.resolve_commit(bad), bad)
         self.assertEqual(calls, [])
         self.assertEqual(v.resolve_commit(FIXED[:7]), HEAD)
+
+    def test_round_cap_exception_comment_parsing(self):
+        payload = {
+            "user": {"login": "rafatrinity"},
+            "author_association": "OWNER",
+            "body": "round-cap-exception: max_round=6",
+            "issue_url": "https://api.github.com/repos/"
+                         "rafatrinity/ai-orchestrator/issues/35",
+        }
+        v = GitHubEvidenceVerifier(
+            "rafatrinity/ai-orchestrator", "tok",
+            opener=lambda url, headers: (200, payload))
+        comment = v.round_cap_exception_comment(8203338496)
+        self.assertEqual(comment["login"], "rafatrinity")
+        self.assertEqual(comment["author_association"], "OWNER")
+        self.assertEqual(comment["issue_number"], 35)
+        self.assertEqual(comment["repo_owner"], "rafatrinity")
+        # 404 = inexistente; id inválido nem consulta.
+        v404 = GitHubEvidenceVerifier(
+            "rafatrinity/ai-orchestrator", "tok",
+            opener=lambda url, headers: (404, None))
+        self.assertIsNone(v404.round_cap_exception_comment(1))
+        self.assertIsNone(v404.round_cap_exception_comment(True))
+        # issue_url de outro repo não vira número deste PR.
+        foreign = dict(payload, issue_url=(
+            "https://api.github.com/repos/outro/repo/issues/35"))
+        self.assertIsNone(normalize_issue_comment(
+            foreign, "rafatrinity/ai-orchestrator")["issue_number"])
+        # Payload sem autor/associação: fail-closed.
+        with self.assertRaises(EvidenceError):
+            normalize_issue_comment(
+                {"body": "x"}, "rafatrinity/ai-orchestrator")
 
     def test_no_token_or_repo_rejected(self):
         with self.assertRaises(EvidenceError):

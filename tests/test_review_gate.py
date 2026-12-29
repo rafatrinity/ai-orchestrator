@@ -70,8 +70,28 @@ class ValidateReviewTest(unittest.TestCase):
             "reason": "REV-007 corrigível; residual TOCTOU é do App",
             "ref": "PR #35",
             "max_round": 6,
+            "evidence": {
+                "type": "github_issue_comment",
+                "pr_number": 35,
+                "comment_id": 8203338496,
+            },
         }
         self.assertEqual(validate_review(review), [])
+        # REV-008: sem evidence verificável a exceção é
+        # autodeclaração e não concede a rodada extra.
+        for mutate in (
+            lambda e: e.pop("evidence"),
+            lambda e: e.update(evidence=None),
+            lambda e: e.update(evidence={"type": "chat",
+                                         "pr_number": 35,
+                                         "comment_id": 1}),
+            lambda e: e["evidence"].update(pr_number=True),
+            lambda e: e["evidence"].update(comment_id=0),
+            lambda e: e["evidence"].pop("comment_id"),
+        ):
+            broken = copy.deepcopy(review)
+            mutate(broken["round_cap_exception"])
+            self.assertTrue(validate_review(broken), mutate)
         # Exceção não vira teto novo nem aceita registro parcial.
         review["round"] = 7
         self.assertTrue(validate_review(review))

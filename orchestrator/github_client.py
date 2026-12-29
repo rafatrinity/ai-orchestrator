@@ -59,6 +59,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from .evidence import EvidenceError, normalize_issue_comment
+
 API_HOST = "api.github.com"
 API_BASE = f"https://{API_HOST}"
 CONNECTOR = "custom.github-api"
@@ -790,6 +792,26 @@ class GitHubRealClient:
             return False
         self._expect(status, payload, 200, f"issue {repo}#{number}")
         return isinstance(payload, dict) and "pull_request" not in payload
+
+    def round_cap_exception_comment(
+            self, repo: str,
+            comment_id: int) -> dict[str, Any] | None:
+        """Comentário de evidência da exceção de teto (REV-008),
+        normalizado como em ``evidence.py``; None se inexistente."""
+        self._check_repo(repo)
+        if not isinstance(comment_id, int) \
+                or isinstance(comment_id, bool) or comment_id <= 0:
+            return None
+        status, payload = self._get(
+            f"/repos/{repo}/issues/comments/{comment_id}")
+        if status == 404:
+            return None
+        self._expect(status, payload, 200,
+                     f"comentário {comment_id}")
+        try:
+            return normalize_issue_comment(payload, repo)
+        except EvidenceError as exc:
+            raise GitHubError(str(exc)) from None
 
     def changed_paths(self, repo: str, pr_number: int) -> list[str]:
         self._check_repo(repo)

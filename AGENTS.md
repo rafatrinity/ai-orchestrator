@@ -34,8 +34,13 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
    impasse; escalação por não-convergência continua valendo).
    Exceção: uma rodada extra (6ª) só com decisão humana registrada
    no `review.json` (`round_cap_exception`: quem, data, motivo,
-   referência, `max_round=6`) — nunca renumerar p/ furar o teto
-   nem virar teto novo (primeiro uso: PR #35, Rafael em
+   referência, `max_round=6`) **e evidência verificável**
+   (`evidence`: comentário do GitHub no próprio PR, conferido via
+   API — autor é o owner do repo, `author_association=OWNER`,
+   marcador `round-cap-exception: max_round=6` no corpo; sem
+   evidência conferida o gate bloqueia fail-closed, autodeclaração
+   não concede rodada extra — REV-008) — nunca renumerar p/ furar
+   o teto nem virar teto novo (primeiro uso: PR #35, Rafael em
    2026-12-29, corrigir REV-007 com residual TOCTOU p/ o App #5).
 6. **Revisão às cegas primeiro.** O revisor recebe primeiro issue +
    ADR/contratos + diff + logs reais de CI; a justificativa do autor
@@ -88,7 +93,10 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     ADR 0002).** O gate confere existência, não só forma:
     `FIXED_IN_PR` exige commit existente, ancestral do head e
     checks exigidos verdes nele; `DEFERRED_TO_ISSUE` exige issue
-    existente; `docs_sync=SYNCED` é conferido contra o diff (código
+    existente; `round_cap_exception` exige comentário de evidência
+    do owner no próprio PR conferido via API (autor/associação/
+    marcador, REV-008); `docs_sync=SYNCED` é conferido contra o
+    diff (código
     sem docs bloqueia); CI verde são os checks exigidos do perfil
     no SHA exato, consultados — não booleano declarado; `round` é
     persistido no store, monotônico por repo+PR+SHA. Verificador

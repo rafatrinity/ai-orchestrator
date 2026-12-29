@@ -47,7 +47,9 @@ fechado sem ele ou com gate aberto (contrato no `AGENTS.md`). Desde
 a fatia 1 da issue #15, o gate também verifica evidência contra a
 API do GitHub (`orchestrator/evidence.py`): commit de `FIXED_IN_PR`
 existente/ancestral com checks verdes, issue de
-`DEFERRED_TO_ISSUE` existente, `docs_sync` conferido contra o diff
+`DEFERRED_TO_ISSUE` existente, comentário de evidência do owner
+no próprio PR para `round_cap_exception` (rodada acima do teto
+não é autodeclarada), `docs_sync` conferido contra o diff
 e checks exigidos do perfil no SHA exato. Proveniência
 (attestation fora da branch + verificador independente do PR)
 ainda não existe e exige o App porteiro — ver ADR 0002.
