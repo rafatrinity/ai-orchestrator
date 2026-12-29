@@ -252,6 +252,38 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `READY_TO_MERGE` como o fake; autonomia continua gated no
     App (#5) + proveniência (#15).
 
+18. **Trava fake + evidência na missão + CI allowlist (issues
+    #30/#31, review geral 2).** Execução simulada nunca fecha
+    gate — identidade é de quem executou, pelo registro confiável
+    do núcleo (`mission._real_adapter_types`: só classe concreta
+    listada, tipo exato — atributo autodeclarado não basta,
+    subclasse do fake ou de adaptador real e desconhecido são
+    simulados; fake sob canal real continua fake; e a
+    proveniência do transporte conta: adaptador real só nasce da
+    factory de produção do núcleo (`GeminiAdapter.production()`,
+    transporte do cofre) — transporte injetado
+    (`simulated()`) ou trocado pós-factory marca a execução como
+    simulada na chamada, e trocar de volta não apaga; construção
+    direta sem factory é recusada) somada ao
+    canal fake registrado: autor ou
+    revisor fake com `APPROVED` escala para humano com motivo
+    explícito — `READY_TO_MERGE` exige autor e revisor reais de
+    famílias distintas. Custo de canal fake é marcado à parte no
+    `inspect` (`fake_requests`/`fake_tokens`/`fake_rounds`,
+    `simulated=true`), nunca somado como custo real (orçamento
+    interno segue contando, conservador). O gate da missão aplica
+    sempre (sem opt-in) a mesma verificação de evidência
+    do CLI do review-gate (`evidence.py` via cliente real por
+    surrogate: `FIXED_IN_PR`/`DEFERRED_TO_ISSUE` existem, checks
+    verdes no SHA exato, `docs_sync` contra os arquivos reais do
+    PR); sem verificador/diff, bloqueia fail-closed. CI verde é
+    allowlist em todos os caminhos: só conclusão `success` conta;
+    `neutral`/`skipped`/`action_required`/`stale`/
+    `startup_failure`/desconhecida/ausente bloqueiam, pendente é
+    só status de execução conhecido; rerun novo `queued` (sem
+    timestamps, id maior) é o check mais recente e esconde
+    sucesso antigo nos dois clientes de check-runs.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

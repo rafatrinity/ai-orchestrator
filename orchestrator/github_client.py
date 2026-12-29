@@ -171,6 +171,19 @@ Transport = Callable[[str, str, dict[str, Any] | None],
 Pusher = Callable[[str, str, str, str | None], None]
 
 
+def _run_is_newer(stamp: str, rid: int, cur_stamp: str,
+                  cur_rid: int) -> bool:
+    """Rerun queued (sem timestamps, id maior) é o mais novo.
+
+    Ambos com timestamp: timestamp manda, id desempata. Um lado
+    sem timestamp (queued/requested): id maior é a execução nova,
+    sucesso antigo não a esconde nem ela apaga sucesso mais novo.
+    """
+    if stamp and cur_stamp:
+        return (stamp, rid) > (cur_stamp, cur_rid)
+    return rid > cur_rid
+
+
 class GitHubError(RuntimeError):
     """GitHub fora do contrato; mensagem sem credencial/header."""
 
@@ -664,11 +677,17 @@ class GitHubRealClient:
                     or "pending"
                 stamp = run.get("completed_at") or run.get("started_at") \
                     or ""
-                key = (stamp if isinstance(stamp, str) else "",
-                       run.get("id") or 0)
-                if run["name"] not in latest or \
-                        key > latest[run["name"]][0]:
-                    latest[run["name"]] = (key, str(value))
+                stamp = stamp if isinstance(stamp, str) else ""
+                rid = run.get("id") if isinstance(run.get("id"), int) \
+                    and not isinstance(run.get("id"), bool) else 0
+                # REV-003: rerun novo queued não tem started/completed
+                # (stamp vazio) mas tem id maior — sucesso antigo não
+                # pode escondê-lo. Sem stamp + id maior = mais novo;
+                # com stamp, timestamp manda (id desempata).
+                cur = latest.get(run["name"])
+                if cur is None or _run_is_newer(
+                        stamp, rid, cur[0][0], cur[0][1]):
+                    latest[run["name"]] = ((stamp, rid), str(value))
             seen += len(runs)
             total = payload.get("total_count")
             if len(runs) < 100 or (isinstance(total, int)
@@ -678,3 +697,71 @@ class GitHubRealClient:
             raise GitHubError(
                 f"check-runs de {head_sha} excedem 100 páginas")
         return {name: value for name, (_, value) in latest.items()}
+
+    # -- evidência (#30: mesmo contrato do evidence.py, via surrogate)
+
+    def resolve_commit(self, repo: str, sha: str) -> str | None:
+        self._check_repo(repo)
+        if not isinstance(sha, str) or not re.fullmatch(
+                r"[0-9a-f]{7,40}", sha):
+            return None
+        status, payload = self._get(f"/repos/{repo}/commits/{sha}")
+        if status == 404:
+            return None
+        self._expect(status, payload, 200, f"commit {sha}")
+        resolved = (payload or {}).get("sha") \
+            if isinstance(payload, dict) else None
+        if not isinstance(resolved, str) or not _SHA.fullmatch(resolved):
+            raise GitHubError(f"commit {sha}: SHA resolvido inválido")
+        return resolved
+
+    def is_ancestor(self, repo: str, ancestor: str,
+                    descendant: str) -> bool:
+        self._check_repo(repo)
+        for sha in (ancestor, descendant):
+            if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+                raise GitHubError(f"SHA inválido p/ compare: {sha!r}")
+        if ancestor == descendant:
+            return True
+        status, payload = self._get(
+            f"/repos/{repo}/compare/{ancestor}...{descendant}")
+        if status == 404:
+            return False
+        self._expect(status, payload, 200, "compare de ancestralidade")
+        return isinstance(payload, dict) and payload.get("status") in (
+            "ahead", "identical")
+
+    def issue_exists(self, repo: str, number: int) -> bool:
+        self._check_repo(repo)
+        if isinstance(number, bool) or not isinstance(number, int) \
+                or number < 1:
+            return False
+        status, payload = self._get(f"/repos/{repo}/issues/{number}")
+        if status == 404:
+            return False
+        self._expect(status, payload, 200, f"issue {repo}#{number}")
+        return isinstance(payload, dict) and "pull_request" not in payload
+
+    def changed_paths(self, repo: str, pr_number: int) -> list[str]:
+        self._check_repo(repo)
+        if isinstance(pr_number, bool) or not isinstance(pr_number, int) \
+                or pr_number < 1:
+            raise GitHubError(f"pr_number inválido: {pr_number!r}")
+        paths: list[str] = []
+        for page in range(1, 101):
+            status, payload = self._get(
+                f"/repos/{repo}/pulls/{pr_number}/files"
+                f"?per_page=100&page={page}")
+            self._expect(status, payload, 200,
+                         f"arquivos do PR {repo}#{pr_number}")
+            if not isinstance(payload, list):
+                raise GitHubError("resposta inesperada nos arquivos do PR")
+            for entry in payload:
+                name = entry.get("filename") \
+                    if isinstance(entry, dict) else None
+                paths.append(name if isinstance(name, str)
+                             else "__path_invalido__")
+            if len(payload) < 100:
+                return paths
+        raise GitHubError(
+            f"arquivos do PR {repo}#{pr_number} excedem 100 páginas")

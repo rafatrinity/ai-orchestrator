@@ -4,57 +4,47 @@
   "reviewer_family": "openai",
   "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "4844230cae4ecc9b912ba3f8d675e65e17b1cacd",
+  "head_sha": "e26485d22fd2c3290cbe5687682ec7fe3cd20921",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py _surrogate_transport/_request",
-      "description": "exceção encadeava causa com possível token/header",
-      "suggested_fix": "from None em todo o cliente; exceção do transporte/pusher não atravessa (só tipo); segredo redigido em mensagem/stderr",
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py _real_adapter_types",
+      "description": "identidade real autodeclarada por atributo: subclasse do fake com execution_identity=real fechava gate",
+      "suggested_fix": "registro confiável no núcleo de implementações concretas reais, tipo exato; atributo não basta; teste subclasse fake",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+      "commit_sha": "b9403e93dd47707d789265649633d6d4b3cc7336"
     },
     {
       "id": "REV-002",
       "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py comment_once",
-      "description": "check-then-post concorrente duplicava comentário",
-      "suggested_fix": "lock thread+arquivo por repo/número/marker serializa check+POST; duplicata externa reconciliada mantendo a mais antiga",
+      "category": "pre-missao",
+      "location": "orchestrator/mission.py gate",
+      "description": "evidence opcional (require_evidence opt-in) era bypass com cliente real direto",
+      "suggested_fix": "evidence.py sempre no gate, sem opt-in; sem verificador/diff fail-closed",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+      "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
     },
     {
       "id": "REV-003",
       "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py ensure_pr/comment_once",
-      "description": "exceção de transporte no POST (efeito ambíguo) sem reconsulta",
-      "suggested_fix": "reconsultar PR/marker após exceção no POST antes de repetir ou desistir",
+      "category": "pre-missao",
+      "location": "orchestrator/github_client.py + evidence.py check-runs",
+      "description": "rerun novo queued sem timestamps perdia p/ sucesso antigo",
+      "suggested_fix": "ordenação: queued sem stamp com id maior é o mais novo nos dois clientes",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+      "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
     },
     {
       "id": "REV-004",
       "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py _redact",
-      "description": "redação de credenciais incompleta: só hsurr/Bearer/token GitHub conhecidos",
-      "suggested_fix": "_redact genérico: Authorization qualquer esquema, header-like (hifenizado/sensível/cookie), userinfo de URL, query/fragmento/form sensível; testes adversariais",
+      "category": "pre-missao",
+      "location": "orchestrator/harness.py GeminiAdapter.transport",
+      "description": "transporte injetado simulado em GeminiAdapter real herdava identidade real e fechava gate",
+      "suggested_fix": "produção só factory confiável do núcleo; injetado/trocado=simulado marcado na chamada; construção direta recusada; teste adversarial",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "6cb5d1985fb586702880c5aefd39ef036fead2de"
-    },
-    {
-      "id": "REV-005",
-      "severity": "BLOCKER",
-      "category": "github-client",
-      "location": "orchestrator/github_client.py _git/ensure_branch",
-      "description": "TimeoutExpired do git vazava cmd/stdout/stderr parciais (possível credencial) atravessando/encadeando",
-      "suggested_fix": "capturar e converter sanitizado from None sem ecoar saída; ensure_branch converte qualquer exceção do pusher; testes push stderr + timeout traceback sem segredo",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "4844230cae4ecc9b912ba3f8d675e65e17b1cacd"
+      "commit_sha": "e26485d22fd2c3290cbe5687682ec7fe3cd20921"
     }
   ]
 }
