@@ -8,9 +8,13 @@ dynamic = ["version"]
 description = "Núcleo determinístico de orquestração multi-IA para engenharia de software no GitHub"
 readme = "README.md"
 requires-python = ">=3.11"
-# LICENSE: decisão pendente de Rafael (issue #20). Sem campo
-# `license` de propósito — repo público sem licença significa
-# direitos reservados por padrão até a decisão; não inventar.
+# LICENSE GPL-3.0 por decisão de Rafael em 2026-12-29 (issue #20);
+# texto oficial completo em LICENSE. Sem declaração "or later":
+# o identificador preciso é GPL-3.0-only.
+license = {text = "GPL-3.0-only"}
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+]
 dependencies = [
     "PyYAML==6.0.1",
 ]

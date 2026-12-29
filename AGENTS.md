@@ -132,9 +132,9 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     em `orchestrator.__version__`); dependências e actions do CI
     pinadas por versão exata/SHA, sem tag móvel nem `pip install`
     solto. Cobertura é relatório no `verify.sh`, sem gate.
-    **LICENSE é decisão pendente de Rafael** — sem padrão claro nos
-    repos dele, nenhuma licença é inventada; até decidir, direitos
-    reservados por padrão. Branch nova não herda aprovação do
+    **Licença GPL-3.0** por decisão de Rafael em 2026-12-29: texto
+    oficial completo em `LICENSE`, `pyproject.toml` declara
+    `GPL-3.0-only` (sem "or later"). Branch nova não herda aprovação do
     `review.json` da `main`: declara `CHANGES_REQUESTED` honesto no
     primeiro commit (invariant 8).
 

@@ -109,11 +109,10 @@ Dependências e actions do CI são pinadas por versão exata/SHA
 (`pyproject.toml`, `.github/workflows/ci.yml`) — nada de tag móvel
 nem `pip install` solto.
 
-**LICENSE: decisão pendente** de Rafael (issue #20). Não há padrão
-claro nos repos públicos dele (levantado em 2026-12-29: maioria sem
-licença, MIT e GPL-3.0 divididos), então nenhuma licença foi
-inventada: até a decisão, vale o padrão legal de direitos
-reservados, apesar de o repo ser público.
+**Licença: GPL-3.0** (decisão de Rafael em 2026-12-29, issue #20).
+O texto oficial completo está em [`LICENSE`](LICENSE) e o
+`pyproject.toml` declara `GPL-3.0-only` — sem declaração
+"or later".
 
 O `.orchestrator/review.json` mergeado na `main` é o veredito do
 último PR, não um passe para o próximo: branch nova herda o arquivo

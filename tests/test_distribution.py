@@ -58,14 +58,28 @@ class DistributionTest(unittest.TestCase):
         for dep in build:
             self.assertIn("==", dep)
 
-    def test_no_license_invented_while_decision_pending(self):
-        # Issue #20: LICENSE é decisão de Rafael. Enquanto pendente,
-        # nem arquivo nem campo `license` podem fingir uma escolha;
-        # o README declara a pendência explicitamente.
-        self.assertNotIn("license", _pyproject()["project"])
-        self.assertFalse((ROOT / "LICENSE").exists())
+    def test_license_is_gpl3_as_decided(self):
+        # Issue #20: Rafael decidiu GPL-3.0 em 2026-12-29. Arquivo,
+        # pyproject e README precisam concordar; sem declaração
+        # "or later", o identificador preciso é GPL-3.0-only.
+        project = _pyproject()["project"]
+        self.assertEqual(project["license"], {"text": "GPL-3.0-only"})
+        self.assertIn(
+            "License :: OSI Approved :: "
+            "GNU General Public License v3 (GPLv3)",
+            project["classifiers"])
+        license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", license_text)
+        self.assertIn("Version 3, 29 June 2007", license_text)
+        # Texto oficial completo, não um resumo: preamble, termos e
+        # o apêndice de como aplicar estão todos presentes.
+        self.assertIn("END OF TERMS AND CONDITIONS", license_text)
+        self.assertIn("How to Apply These Terms to Your New Programs",
+                      license_text)
+        self.assertGreater(len(license_text), 30000)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("LICENSE: decisão pendente", readme)
+        self.assertIn("Licença: GPL-3.0", readme)
+        self.assertNotIn("decisão pendente", readme)
 
     def test_ci_actions_pinned_by_sha_and_no_loose_pip(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(
