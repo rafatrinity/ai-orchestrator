@@ -678,3 +678,71 @@ class GitHubRealClient:
             raise GitHubError(
                 f"check-runs de {head_sha} excedem 100 páginas")
         return {name: value for name, (_, value) in latest.items()}
+
+    # -- evidência (#30: mesmo contrato do evidence.py, via surrogate)
+
+    def resolve_commit(self, repo: str, sha: str) -> str | None:
+        self._check_repo(repo)
+        if not isinstance(sha, str) or not re.fullmatch(
+                r"[0-9a-f]{7,40}", sha):
+            return None
+        status, payload = self._get(f"/repos/{repo}/commits/{sha}")
+        if status == 404:
+            return None
+        self._expect(status, payload, 200, f"commit {sha}")
+        resolved = (payload or {}).get("sha") \
+            if isinstance(payload, dict) else None
+        if not isinstance(resolved, str) or not _SHA.fullmatch(resolved):
+            raise GitHubError(f"commit {sha}: SHA resolvido inválido")
+        return resolved
+
+    def is_ancestor(self, repo: str, ancestor: str,
+                    descendant: str) -> bool:
+        self._check_repo(repo)
+        for sha in (ancestor, descendant):
+            if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+                raise GitHubError(f"SHA inválido p/ compare: {sha!r}")
+        if ancestor == descendant:
+            return True
+        status, payload = self._get(
+            f"/repos/{repo}/compare/{ancestor}...{descendant}")
+        if status == 404:
+            return False
+        self._expect(status, payload, 200, "compare de ancestralidade")
+        return isinstance(payload, dict) and payload.get("status") in (
+            "ahead", "identical")
+
+    def issue_exists(self, repo: str, number: int) -> bool:
+        self._check_repo(repo)
+        if isinstance(number, bool) or not isinstance(number, int) \
+                or number < 1:
+            return False
+        status, payload = self._get(f"/repos/{repo}/issues/{number}")
+        if status == 404:
+            return False
+        self._expect(status, payload, 200, f"issue {repo}#{number}")
+        return isinstance(payload, dict) and "pull_request" not in payload
+
+    def changed_paths(self, repo: str, pr_number: int) -> list[str]:
+        self._check_repo(repo)
+        if isinstance(pr_number, bool) or not isinstance(pr_number, int) \
+                or pr_number < 1:
+            raise GitHubError(f"pr_number inválido: {pr_number!r}")
+        paths: list[str] = []
+        for page in range(1, 101):
+            status, payload = self._get(
+                f"/repos/{repo}/pulls/{pr_number}/files"
+                f"?per_page=100&page={page}")
+            self._expect(status, payload, 200,
+                         f"arquivos do PR {repo}#{pr_number}")
+            if not isinstance(payload, list):
+                raise GitHubError("resposta inesperada nos arquivos do PR")
+            for entry in payload:
+                name = entry.get("filename") \
+                    if isinstance(entry, dict) else None
+                paths.append(name if isinstance(name, str)
+                             else "__path_invalido__")
+            if len(payload) < 100:
+                return paths
+        raise GitHubError(
+            f"arquivos do PR {repo}#{pr_number} excedem 100 páginas")

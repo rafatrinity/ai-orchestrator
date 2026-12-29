@@ -73,9 +73,11 @@ da chamada; `head_sha` é sempre SHA completo de 40 hex.
 `orchestrator/mission.py` é a espinha supervisionada: CLI de missão
 (criar/retomar/inspecionar), cliente GitHub injetável e loop
 issue → autor (gateway) → branch/PR idempotentes → CI no head →
-revisor de família distinta → review estruturado → gate, terminando
-em `READY_TO_MERGE` **sem merge** (merge segue exigindo autorização
-humana). Estado da missão persiste no store (schema v6);
+revisor de família distinta → review estruturado → gate. Canal
+fake nunca fecha o gate (#30): simulação aprovada escala para
+humano com motivo explícito e custo fake marcado à parte no
+`inspect`; `READY_TO_MERGE` exige autor e revisor reais, sempre
+**sem merge** (merge segue exigindo autorização humana). Estado da missão persiste no store (schema v6);
 checkpoints de autor (antes dos efeitos externos), bruto de
 review (antes de outcome/CI) e de review (atômico com
 gate+rodada) fazem retomar após interrupção sem
@@ -148,12 +150,18 @@ ecoados passam por redação genérica de credencial (Authorization
 de qualquer esquema, header-like, userinfo de URL, query sensível).
 Checks são check-runs reais paginados no SHA exato (conclusão
 mais recente; rodando é status, nunca verde presumido). Sem
-merge/aprovação no cliente: a missão para em `READY_TO_MERGE`.
+merge/aprovação no cliente. Com GitHub real o gate da missão
+aplica a mesma verificação de evidência do CLI do review-gate
+(`evidence.py`: FIXED/DEFERRED existem, checks no SHA exato,
+`docs_sync` contra os arquivos reais do PR) e CI verde é
+allowlist — só `success`; `neutral`/`skipped`/desconhecido
+bloqueiam (#30/#31). Revisor ainda fake trava o gate: a missão
+escala em vez de fingir aprovação.
 
 ```bash
 ai-orchestrator-mission run m1 --github --repo-path . --issue 16
-# --github implica autor Gemini real; revisor segue família
-# distinta supervisionada até outro adaptador real (#4)
+# --github implica autor Gemini real; revisor fake trava o
+# gate (#30) até adaptador real de outra família
 ```
 
 ## Decisões

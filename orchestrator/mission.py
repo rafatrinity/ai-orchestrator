@@ -24,13 +24,74 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from .evidence import (
+    EvidenceError, docs_sync_reasons, evidence_reasons,
+)
 from .profile import Profile, load_profile
 from .providers import BudgetExceeded, GatewayError, ProviderGateway
-from .review import evaluate_gate, validate_review
+from .review import GateResult, evaluate_gate, validate_review
 from .states import TaskState
 from .store import Store, StoreError
 
 _SHA = re.compile(r"[0-9a-f]{40}")
+
+# #31: CI verde é allowlist, não blocklist — só "success" fecha.
+# Pendente é só status de execução conhecido; qualquer outra
+# conclusão (neutral/skipped/action_required/stale/startup_failure/
+# failure/cancelled/timed_out/desconhecida/None) é não-verde.
+_CI_PENDING = frozenset({"pending", "queued", "in_progress",
+                         "waiting", "requested"})
+
+
+def _is_fake_channel(channel: Any) -> bool:
+    """Canal fake pela identidade registrada no gateway (#30).
+
+    Provider/modelo/channel_id são registrados pelo motor, não
+    declarados pelo adaptador: renomear o adaptador não fura.
+    """
+    provider = str(getattr(channel, "provider", "") or "").casefold()
+    model = str(getattr(channel, "model", "") or "").casefold()
+    channel_id = str(getattr(channel, "channel_id", "") or "").casefold()
+    return (provider == "fake" or channel_id.startswith("fake-")
+            or model.endswith("-fake"))
+
+
+class _ClientEvidenceVerifier:
+    """EvidenceVerifier sobre os métodos de leitura do cliente.
+
+    O cliente real consulta via surrogate (sem token na mão do
+    motor); cliente sem os métodos levanta EvidenceError e o gate
+    bloqueia fail-closed.
+    """
+
+    def __init__(self, github: Any, repo: str) -> None:
+        self._github = github
+        self._repo = repo
+
+    def _call(self, name: str, *args: Any) -> Any:
+        method = getattr(self._github, name, None)
+        if method is None:
+            raise EvidenceError(
+                f"cliente sem {name} p/ verificar evidência")
+        try:
+            return method(self._repo, *args)
+        except EvidenceError:
+            raise
+        except Exception as exc:
+            raise EvidenceError(
+                f"{name} falhou: {type(exc).__name__}") from None
+
+    def resolve_commit(self, sha: str) -> str | None:
+        return self._call("resolve_commit", sha)
+
+    def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        return bool(self._call("is_ancestor", ancestor, descendant))
+
+    def issue_exists(self, number: int) -> bool:
+        return bool(self._call("issue_exists", number))
+
+    def check_conclusions(self, sha: str) -> dict[str, str | None]:
+        return self._call("checks", sha)
 
 
 class MissionError(RuntimeError):
@@ -123,6 +184,21 @@ class FakeGitHubClient:
         return dict(self.check_map.get(
             head_sha, {"verify": self.default_check}))
 
+    # Evidência fake (#30): só o que o fake conhece; commit de
+    # correção precisa ter checks próprios no check_map.
+    def resolve_commit(self, repo, sha):
+        return sha if isinstance(sha, str) and _SHA.fullmatch(sha) \
+            and sha in self.check_map else None
+
+    def is_ancestor(self, repo, ancestor, descendant):
+        return ancestor == descendant or ancestor in self.check_map
+
+    def issue_exists(self, repo, number):
+        return (repo, number) in self.issues
+
+    def changed_paths(self, repo, pr_number):
+        return list(getattr(self, "changed", []))
+
     def to_json(self) -> dict[str, Any]:
         return {
             "issues": [[r, n, v] for (r, n), v in self.issues.items()],
@@ -194,6 +270,11 @@ class MissionRunner:
     adapters: dict[str, AgentAdapter]
     profile: Profile
     clock: Callable[[], float] = time.time
+    # #30: missão real exige evidência verificada (evidence.py) no
+    # gate; sem verificador/diff, bloqueia fail-closed. Fake puro
+    # não exige (mas também nunca fecha gate — canal fake trava).
+    require_evidence: bool = False
+    evidence_verifier: Any = None
     # Gancho de teste/interrupção: chamado após efeito externo,
     # antes da transição que o registra.
     after_external: Callable[[str], None] | None = None
@@ -231,6 +312,8 @@ class MissionRunner:
             "pending_author": None, "pending_review": None,
             "pending_review_raw": None,
             "failed_channels": {},
+            "author_fake": False, "reviewer_fake": False,
+            "fake_cost": {"requests": 0, "tokens": 0, "rounds": 0},
         }
         self.store.save_mission(task_id, repo, issue_number, data, now=now)
         return self.inspect(task_id)
@@ -242,10 +325,21 @@ class MissionRunner:
             raise MissionError(f"missão inexistente: {task_id!r}")
         budget = self.gateway.get_budget(task_id)
         data = mission["data"]
+        fake_cost = data.get("fake_cost") or {}
+        # #30: custo fake nunca somado como real no inspect (o
+        # orçamento interno segue contando, conservador).
         cost = {
-            "rounds": budget.used_rounds if budget else 0,
-            "requests": budget.used_requests if budget else 0,
-            "tokens": budget.used_tokens if budget else 0,
+            "rounds": max(0, (budget.used_rounds if budget else 0)
+                          - fake_cost.get("rounds", 0)),
+            "requests": max(0, (budget.used_requests if budget else 0)
+                            - fake_cost.get("requests", 0)),
+            "tokens": max(0, (budget.used_tokens if budget else 0)
+                          - fake_cost.get("tokens", 0)),
+            "fake_rounds": fake_cost.get("rounds", 0),
+            "fake_requests": fake_cost.get("requests", 0),
+            "fake_tokens": fake_cost.get("tokens", 0),
+            "simulated": bool(data.get("author_fake")
+                              or data.get("reviewer_fake")),
             "manual_seconds": data.get("manual_seconds", 0.0),
             "elapsed_seconds": max(0.0, self.clock() - data["started_at"]),
         }
@@ -309,7 +403,8 @@ class MissionRunner:
             "next_available_at", "notify_human", "manual_seconds",
             "started_at", "steps", "retryable",
             "pending_author", "pending_review", "pending_review_raw",
-            "failed_channels", "evidence")}
+            "failed_channels", "evidence", "author_fake",
+            "reviewer_fake", "fake_cost")}
         data["blocked_reason"] = None
         handler = {
             TaskState.PROPOSED: lambda: self._advance(task_id, data, TaskState.CONSENSUS),
@@ -392,6 +487,15 @@ class MissionRunner:
             f"{role} levantou {type(exc).__name__}: {exc}; "
             "outcome=error, reroteando", retryable=True)
 
+    @staticmethod
+    def _add_fake_cost(data, *, requests, tokens, rounds=0):
+        fake = dict(data.get("fake_cost")
+                    or {"requests": 0, "tokens": 0, "rounds": 0})
+        fake["requests"] += requests or 0
+        fake["tokens"] += tokens if isinstance(tokens, int) else 1000
+        fake["rounds"] += rounds
+        data["fake_cost"] = fake
+
     def _mark_failed(self, data, role, channel_id):
         # Canal que falhou (error/timeout/exceção) não é reselecionado
         # no mesmo papel+rodada: error não degrada o canal sozinho e
@@ -449,6 +553,11 @@ class MissionRunner:
             actual_rounds=0,
             actual_requests=result.actual_requests,
             actual_tokens=result.actual_tokens)
+        if _is_fake_channel(channel):
+            data["author_fake"] = True
+            self._add_fake_cost(
+                data, requests=result.actual_requests,
+                tokens=result.actual_tokens)
         if result.outcome == "auth":
             data.update(author_family=channel.family,
                         author_channel=channel.channel_id)
@@ -520,10 +629,13 @@ class MissionRunner:
         checks = self.github.checks(self.profile.repository, data["head_sha"])
         required = self.profile.required_checks
         missing = [c for c in required if c not in checks]
-        failed = [c for c in required
-                  if checks.get(c) in ("failure", "cancelled", "timed_out")]
+        # #31 allowlist: verde só "success"; pendente só status de
+        # execução conhecido; resto (neutral/skipped/...) é vermelho.
         pending = [c for c in required
-                   if checks.get(c) in ("pending", "queued", "in_progress")]
+                   if checks.get(c) in _CI_PENDING]
+        failed = [c for c in required
+                  if c in checks and checks.get(c) != "success"
+                  and checks.get(c) not in _CI_PENDING]
         if failed:
             return False, f"CI vermelho: {failed}"
         if missing or pending:
@@ -646,7 +758,8 @@ class MissionRunner:
                "retry_after_seconds": result.retry_after_seconds,
                "actual_requests": result.actual_requests,
                "actual_tokens": result.actual_tokens,
-               "review": result.review, "outcome_recorded": False}
+               "review": result.review, "outcome_recorded": False,
+               "reviewer_fake": _is_fake_channel(channel)}
         data["pending_review_raw"] = raw
         self._save(task_id, data)
         if self.after_external:
@@ -691,6 +804,11 @@ class MissionRunner:
             else:
                 raise
         raw["outcome_recorded"] = True
+        if raw.get("reviewer_fake"):
+            data["reviewer_fake"] = True
+            self._add_fake_cost(
+                data, requests=raw["actual_requests"],
+                tokens=raw["actual_tokens"], rounds=actual_rounds)
         data["pending_review_raw"] = raw
         self._save(task_id, data)
         if self.after_external:
@@ -739,11 +857,44 @@ class MissionRunner:
                 task_id, data,
                 f"review aguardando CI verde atual: {reason}")
         gate = evaluate_gate(review, ci_green=green)
+        reasons = list(gate.reasons)
+        # #30 trava fake: autor ou revisor fake nunca fecha gate,
+        # nem com APPROVED — review fabricado não é evidência.
+        if data.get("author_fake"):
+            reasons.append(
+                "autor fake (simulado): gate não fecha; "
+                "READY_TO_MERGE exige autor real")
+        if raw.get("reviewer_fake"):
+            reasons.append(
+                "revisor fake (simulado): gate não fecha; "
+                "READY_TO_MERGE exige revisor real de outra família")
+        # #30 evidência igual ao CLI do review-gate na missão real.
+        if self.require_evidence:
+            verifier = self.evidence_verifier or _ClientEvidenceVerifier(
+                self.github, self.profile.repository)
+            reasons.extend(evidence_reasons(
+                review, verifier, head_sha=data["head_sha"],
+                required_checks=list(self.profile.required_checks)))
+            changed = None
+            changed_fn = getattr(self.github, "changed_paths", None)
+            if changed_fn is not None:
+                try:
+                    changed = changed_fn(
+                        self.profile.repository, data["pr_number"])
+                except Exception as exc:
+                    reasons.append(
+                        "diff do PR indisponível p/ conferir "
+                        f"docs_sync: {type(exc).__name__}; fail-closed")
+            reasons.extend(docs_sync_reasons(review, changed))
+        gate = GateResult(allowed=gate.allowed and not reasons,
+                          reasons=reasons)
         pending = {"round": data["round"], "head_sha": data["head_sha"],
                    "review": review, "gate_allowed": gate.allowed,
                    "gate_reasons": list(gate.reasons),
                    "reviewer_family": raw["reviewer_family"],
-                   "reviewer_channel": raw["channel_id"]}
+                   "reviewer_channel": raw["channel_id"],
+                   "simulated": bool(data.get("author_fake")
+                                     or raw.get("reviewer_fake"))}
         data.update(reviewer_family=raw["reviewer_family"],
                     reviewer_channel=raw["channel_id"], review=review,
                     gate_reasons=list(gate.reasons),
@@ -778,6 +929,20 @@ class MissionRunner:
             f"gate allowed={pending['gate_allowed']}")
         if self.after_external:
             self.after_external("review_comment")
+        if pending.get("simulated") and not pending["gate_allowed"] \
+                and review.get("verdict") == "APPROVED":
+            # #30: fim honesto da simulação — escala p/ humano em
+            # vez de ACTION_REQUIRED (não é correção do autor) e
+            # nunca READY_TO_MERGE com review fabricado.
+            self._transition(task_id, TaskState.ESCALATED)
+            data["pending_review"] = None
+            data["pending_review_raw"] = None
+            self._save(task_id, data)
+            return self._blocked(
+                task_id, data,
+                "missão simulada (canal fake): gate não fecha; "
+                "READY_TO_MERGE exige autor e revisor reais",
+                notify=True)
         if pending["gate_allowed"]:
             self._transition(task_id, TaskState.READY_TO_MERGE)
             data["pending_review"] = None
@@ -828,7 +993,10 @@ def _cli_runner(db: Path, profile_path: str, issue_number: int,
         github = fake
     adapters = {"fake-google": FakeAgentAdapter(),
                 "fake-anthropic": FakeAgentAdapter()}
-    return MissionRunner(store, gateway, github, adapters, profile), fake_path
+    # #30: GitHub real => gate exige evidência verificada igual
+    # ao CLI do review-gate (cliente real sabe consultar).
+    return MissionRunner(store, gateway, github, adapters, profile,
+                         require_evidence=real_github), fake_path
 
 
 def main(argv: list[str] | None = None) -> int:

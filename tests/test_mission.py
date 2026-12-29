@@ -45,18 +45,20 @@ class MissionTest(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def test_fake_mission_completes_to_ready_to_merge_without_merge(self):
+    def test_fake_mission_never_ready_to_merge_escalates(self):
         self.runner.create("m1", REPO, 16)
         result = self.runner.run("m1")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         self.assertNotEqual(result["author_family"], result["reviewer_family"])
-        self.assertEqual(result["cost"]["requests"], 2)
-        self.assertEqual(result["cost"]["rounds"], 1)
+        self.assertEqual(result["cost"]["fake_requests"], 2)
+        self.assertEqual(result["cost"]["fake_rounds"], 1)
         self.assertEqual(len(self.github.prs), 1)
-        self.assertIn("autorização humana", result["blocked_reason"])
+        self.assertIn("simulada", result["blocked_reason"])
+        self.assertTrue(result["cost"]["simulated"])
+        self.assertEqual(result["cost"]["requests"], 0)
         # Retomar não duplica PR/comentário nem mergeia.
         again = self.runner.resume("m1")
-        self.assertEqual(again["state"], "READY_TO_MERGE")
+        self.assertEqual(again["state"], "ESCALATED")
         self.assertEqual(len(self.github.prs), 1)
         self.assertEqual(len(self.github.comments), 2)
 
@@ -80,7 +82,7 @@ class MissionTest(unittest.TestCase):
         self.adapters["fake-openai"] = FakeAgentAdapter()
         self.runner.create("m3", REPO, 16)
         result = self.runner.run("m3")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         channel = self.gateway.get_channel("fake-anthropic", now=1000.0)
         self.assertEqual(channel.status.value, "COOLDOWN_QUOTA")
 
@@ -100,7 +102,7 @@ class MissionTest(unittest.TestCase):
         for adapter in self.adapters.values():
             adapter.verdict = "APPROVED"
         result = self.runner.resume("m5")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         self.assertEqual(len(self.github.prs), 1)
 
     def test_interruption_after_pr_resume_no_duplicate(self):
@@ -118,13 +120,13 @@ class MissionTest(unittest.TestCase):
         self.assertEqual(len(self.github.prs), 1)
         self.runner.after_external = None
         result = self.runner.resume("m6")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         self.assertEqual(len(self.github.prs), 1)
         # REV-003: checkpoint antes do efeito — retomada não
         # rechama autor nem recobra orçamento.
         total_author = sum(a.author_calls for a in self.adapters.values())
         self.assertEqual(total_author, 1)
-        self.assertEqual(result["cost"]["requests"], 2)
+        self.assertEqual(result["cost"]["fake_requests"], 2)
         author_comments = [k for k in self.github.comments
                            if ":author:" in k[2]]
         self.assertEqual(len(author_comments), 1)
@@ -183,8 +185,8 @@ class MissionTest(unittest.TestCase):
             actual_requests=0, actual_tokens=0)]
         self.runner.create("r1", REPO, 16)
         result = self.runner.run("r1")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
-        self.assertEqual(result["cost"]["rounds"], 1)
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
+        self.assertEqual(result["cost"]["fake_rounds"], 1)
 
     def test_missing_adapter_reconciles_zero(self):
         # REV-002: sem adaptador, reserva volta a zero.
@@ -196,8 +198,8 @@ class MissionTest(unittest.TestCase):
         self.assertEqual(result["cost"]["tokens"], 0)
         self.adapters["fake-anthropic"] = saved
         result = self.runner.resume("r2")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
-        self.assertEqual(result["cost"]["requests"], 2)
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
+        self.assertEqual(result["cost"]["fake_requests"], 2)
 
     def test_interruption_after_review_resume_no_recall(self):
         # REV-004: checkpoint atômico review/gate/rodada.
@@ -210,11 +212,11 @@ class MissionTest(unittest.TestCase):
             self.runner.run("r4")
         self.runner.after_external = None
         result = self.runner.resume("r4")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         total_review = sum(a.review_calls for a in self.adapters.values())
         self.assertEqual(total_review, 1)
-        self.assertEqual(result["cost"]["requests"], 2)
-        self.assertEqual(result["cost"]["rounds"], 1)
+        self.assertEqual(result["cost"]["fake_requests"], 2)
+        self.assertEqual(result["cost"]["fake_rounds"], 1)
         review_comments = [k for k in self.github.comments
                            if ":review:" in k[2]]
         self.assertEqual(len(review_comments), 1)
@@ -236,7 +238,7 @@ class MissionTest(unittest.TestCase):
             sum(a.review_calls for a in self.adapters.values()), 0)
         self.github.check_map[head] = {"verify": "success"}
         result = self.runner.resume("r5")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
 
     def test_checkpoint_gate_waits_ci_green_again(self):
         def boom(step):
@@ -253,7 +255,7 @@ class MissionTest(unittest.TestCase):
         self.assertEqual(result["state"], "IN_REVIEW")
         self.github.check_map[head] = {"verify": "success"}
         result = self.runner.resume("r5b")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         self.assertEqual(
             sum(a.review_calls for a in self.adapters.values()), 1)
 
@@ -284,7 +286,7 @@ class MissionTest(unittest.TestCase):
         self.adapters["fake-anthropic"] = Raising()
         self.runner.create("r8", REPO, 16)
         result = self.runner.run("r8")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         self.assertEqual(result["author_family"], "google")
 
     def test_cli_fake_persisted_on_exception(self):
@@ -324,7 +326,7 @@ class MissionTest(unittest.TestCase):
         self.store.save_mission("r11", REPO, 16, data, now=1000.0)
         self.github.check_map[result["head_sha"]] = {"verify": "failure"}
         result = self.runner.resume("r11")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         self.assertIsNone(result["pending_author"])
         total_author = sum(a.author_calls for a in self.adapters.values())
         self.assertEqual(total_author, 2)
@@ -344,7 +346,7 @@ class MissionTest(unittest.TestCase):
                     self.runner.run(task)
                 self.runner.after_external = None
                 result = self.runner.resume(task)
-                self.assertEqual(result["state"], "READY_TO_MERGE")
+                self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
                 self.assertIsNone(result["pending_review_raw"])
         total_review = sum(a.review_calls for a in self.adapters.values())
         self.assertEqual(total_review, 2)  # 1 por missão, sem rechamada
@@ -369,9 +371,9 @@ class MissionTest(unittest.TestCase):
         self.assertIn("CI", result["blocked_reason"])
         self.github.check_map[result["head_sha"]] = {"verify": "success"}
         result = self.runner.resume("r13")
-        self.assertEqual(result["state"], "READY_TO_MERGE")
+        self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
         self.assertEqual(result["round"], 1)
-        self.assertEqual(result["cost"]["rounds"], 1)
+        self.assertEqual(result["cost"]["fake_rounds"], 1)
         total_review = sum(a.review_calls for a in self.adapters.values())
         self.assertEqual(total_review, 1)
 
@@ -432,12 +434,12 @@ class MissionTest(unittest.TestCase):
                     self.assertTrue(sel.available)
                     self.gateway.release(sel.lease_id)
                 result = self.runner.resume(task)
-                self.assertEqual(result["state"], "READY_TO_MERGE")
+                self.assertEqual(result["state"], "ESCALATED")  # #30 fake nunca READY
                 # Efetivo: autor 1000 + revisor 250 (reserva era
                 # 1000); rodada consumida uma vez.
-                self.assertEqual(result["cost"]["tokens"], 1250)
-                self.assertEqual(result["cost"]["requests"], 2)
-                self.assertEqual(result["cost"]["rounds"], 1)
+                self.assertEqual(result["cost"]["fake_tokens"], 1250)
+                self.assertEqual(result["cost"]["fake_requests"], 2)
+                self.assertEqual(result["cost"]["fake_rounds"], 1)
                 for adapter in self.adapters.values():
                     del adapter.review
         total_review = sum(a.review_calls for a in self.adapters.values())
@@ -465,8 +467,111 @@ class MissionTest(unittest.TestCase):
         self.gateway.acquire = original
         result = self.runner.inspect("r15")
         self.assertEqual(result["cost"]["rounds"], 0)
-        self.assertEqual(result["cost"]["requests"], 1)  # só o autor
-        self.assertEqual(result["cost"]["tokens"], 1000)
+        self.assertEqual(result["cost"]["fake_requests"], 1)  # só o autor
+        self.assertEqual(result["cost"]["fake_tokens"], 1000)
+
+
+class PreMissionGateTest(unittest.TestCase):
+    """#30/#31: fake nunca fecha, evidência no gate, CI allowlist."""
+
+    setUp = MissionTest.setUp
+    tearDown = MissionTest.tearDown
+
+    def _real_runner(self, *, require_evidence=False, verifier=None,
+                     changed=None):
+        self.gateway.register_channel(
+            "gemini-api", provider="gemini", model="gemini-4-hydrogen",
+            channel="api", family="google",
+            capabilities=["code", "review"], now=1000.0)
+        self.gateway.register_channel(
+            "groq-gpt-oss", provider="groq",
+            model="groq/openai/gpt-oss-120b", channel="api",
+            family="openai", capabilities=["code", "review"],
+            now=1000.0)
+        self.gateway.set_disabled("fake-google", True, now=1000.0)
+        self.gateway.set_disabled("fake-anthropic", True, now=1000.0)
+        self.adapters["gemini-api"] = FakeAgentAdapter()
+        self.adapters["groq-gpt-oss"] = FakeAgentAdapter()
+        self.github.changed = changed if changed is not None else []
+        return MissionRunner(
+            self.store, self.gateway, self.github, self.adapters,
+            self.profile, clock=lambda: 1000.0,
+            require_evidence=require_evidence,
+            evidence_verifier=verifier)
+
+    def test_real_channels_can_reach_ready_to_merge(self):
+        runner = self._real_runner()
+        runner.create("real1", REPO, 16)
+        result = runner.run("real1")
+        self.assertEqual(result["state"], "READY_TO_MERGE", result)
+        self.assertFalse(result["cost"]["simulated"])
+        self.assertEqual(result["cost"]["requests"], 2)
+        self.assertEqual(result["cost"]["fake_requests"], 0)
+
+    def test_ci_allowlist_only_success_is_green(self):
+        for conclusion in ("neutral", "skipped", "action_required",
+                           "stale", "startup_failure", "failure",
+                           "cancelled", "timed_out", "desconhecido",
+                           None):
+            with self.subTest(conclusion=conclusion):
+                self.github.check_map = {"a" * 40: {"verify": conclusion}}
+                green, _ = self.runner._ci_status({"head_sha": "a" * 40})
+                self.assertFalse(green)
+        for conclusion in ("pending", "queued", "in_progress",
+                           "waiting", "requested"):
+            with self.subTest(conclusion=conclusion):
+                self.github.check_map = {"a" * 40: {"verify": conclusion}}
+                green, reason = self.runner._ci_status(
+                    {"head_sha": "a" * 40})
+                self.assertFalse(green)
+                self.assertIn("pendente", reason)
+        self.github.check_map = {"a" * 40: {"verify": "success"}}
+        green, _ = self.runner._ci_status({"head_sha": "a" * 40})
+        self.assertTrue(green)
+        self.github.check_map = {"a" * 40: {}}
+        green, _ = self.runner._ci_status({"head_sha": "a" * 40})
+        self.assertFalse(green)
+
+    def test_evidence_false_blocks_real_mission_gate(self):
+        # Review APPROVED com FIXED_IN_PR inexistente + docs_sync
+        # SYNCED sem docs no diff: evidência bloqueia igual ao CLI.
+        head = "b" * 40
+        review = {
+            "verdict": "APPROVED", "author_family": "google",
+            "reviewer_family": "openai", "round": 1,
+            "docs_sync": "SYNCED", "head_sha": head,
+            "items": [{
+                "id": "REV-001", "severity": "BLOCKER",
+                "category": "x", "location": "x",
+                "description": "x", "suggested_fix": "x",
+                "disposition": "FIXED_IN_PR",
+                "commit_sha": "c" * 40,
+            }],
+        }
+        runner = self._real_runner(
+            require_evidence=True, changed=["orchestrator/mission.py"])
+        self.adapters["gemini-api"].author_script = [AuthorResult(
+            head_sha=head, summary="real")]
+        self.adapters["groq-gpt-oss"].review_script = [
+            ReviewResult(review=review)]
+        runner.create("ev1", REPO, 16)
+        result = runner.run("ev1", max_steps=6)
+        self.assertNotEqual(result["state"], "READY_TO_MERGE", result)
+        reasons = " ".join(result["gate_reasons"])
+        self.assertIn("commit inexistente", reasons)
+        self.assertIn("docs_sync", reasons)
+
+    def test_evidence_true_allows_real_mission_gate(self):
+        head = "b" * 40
+        self.github.check_map = {head: {"verify": "success"}}
+        runner = self._real_runner(
+            require_evidence=True,
+            changed=["orchestrator/mission.py", "README.md"])
+        self.adapters["gemini-api"].author_script = [AuthorResult(
+            head_sha=head, summary="real")]
+        runner.create("ev2", REPO, 16)
+        result = runner.run("ev2")
+        self.assertEqual(result["state"], "READY_TO_MERGE", result)
 
 
 if __name__ == "__main__":

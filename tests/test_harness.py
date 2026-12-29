@@ -198,8 +198,9 @@ class GeminiAdapterTest(unittest.TestCase):
              "fake-anthropic": FakeAgentAdapter()}, self.profile)
         runner.create("m1", self.profile.repository, 4)
         result = runner.run("m1")
-        self.assertEqual(result["state"], "READY_TO_MERGE", result)
-        self.assertEqual(result["cost"]["tokens"], 77 + 1000)
+        self.assertEqual(result["state"], "ESCALATED", result)  # revisor fake
+        self.assertEqual(result["cost"]["tokens"], 77)
+        self.assertEqual(result["cost"]["fake_tokens"], 1000)
         self.assertTrue(result["evidence"]["self_verification"])
         store.close()
 

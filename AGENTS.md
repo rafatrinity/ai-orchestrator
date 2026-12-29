@@ -252,6 +252,25 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `READY_TO_MERGE` como o fake; autonomia continua gated no
     App (#5) + proveniência (#15).
 
+18. **Trava fake + evidência na missão + CI allowlist (issues
+    #30/#31, review geral 2).** Canal fake (provider/modelo/
+    channel_id registrados no gateway) nunca fecha gate: autor ou
+    revisor fake com `APPROVED` escala para humano com motivo
+    explícito — `READY_TO_MERGE` exige autor e revisor reais de
+    famílias distintas. Custo de canal fake é marcado à parte no
+    `inspect` (`fake_requests`/`fake_tokens`/`fake_rounds`,
+    `simulated=true`), nunca somado como custo real (orçamento
+    interno segue contando, conservador). Missão com GitHub real
+    (`--github`) aplica no gate a mesma verificação de evidência
+    do CLI do review-gate (`evidence.py` via cliente real por
+    surrogate: `FIXED_IN_PR`/`DEFERRED_TO_ISSUE` existem, checks
+    verdes no SHA exato, `docs_sync` contra os arquivos reais do
+    PR); sem verificador/diff, bloqueia fail-closed. CI verde é
+    allowlist em todos os caminhos: só conclusão `success` conta;
+    `neutral`/`skipped`/`action_required`/`stale`/
+    `startup_failure`/desconhecida/ausente bloqueiam, pendente é
+    só status de execução conhecido.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado
