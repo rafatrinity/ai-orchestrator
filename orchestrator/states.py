@@ -22,35 +22,88 @@ class TaskState(str, Enum):
     READY_TO_MERGE = "READY_TO_MERGE"
     MERGED = "MERGED"
     POST_MERGE_CHECK = "POST_MERGE_CHECK"
+    # Issue #11: escalação ao humano, cancelamento terminal e
+    # estacionamento por auth degradada do canal (reflexo na tarefa
+    # do DEGRADED_AUTH do provedor; não consome rodada de revisão).
+    ESCALATED = "ESCALATED"
+    CANCELLED = "CANCELLED"
+    WAITING_AUTH = "WAITING_AUTH"
 
+
+_CANCEL = frozenset({TaskState.CANCELLED})
 
 TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
-    TaskState.PROPOSED: frozenset({TaskState.CONSENSUS}),
-    # Sem convergência, volta para proposta reformulada (ou escala).
-    TaskState.CONSENSUS: frozenset({TaskState.READY, TaskState.PROPOSED}),
-    TaskState.READY: frozenset({TaskState.IN_PROGRESS}),
-    TaskState.IN_PROGRESS: frozenset({TaskState.CI_PENDING}),
+    TaskState.PROPOSED: frozenset({TaskState.CONSENSUS}) | _CANCEL,
+    # Sem convergência, volta para proposta reformulada ou escala
+    # para o humano (invariant 5); canal sem auth estaciona.
+    TaskState.CONSENSUS: frozenset({
+        TaskState.READY, TaskState.PROPOSED, TaskState.ESCALATED,
+        TaskState.WAITING_AUTH}) | _CANCEL,
+    TaskState.READY: frozenset({TaskState.IN_PROGRESS}) | _CANCEL,
+    TaskState.IN_PROGRESS: frozenset({
+        TaskState.CI_PENDING, TaskState.WAITING_AUTH}) | _CANCEL,
     # CI vermelho volta para implementação; verde segue para revisão.
-    TaskState.CI_PENDING: frozenset({TaskState.IN_REVIEW, TaskState.IN_PROGRESS}),
-    TaskState.IN_REVIEW: frozenset(
-        {
-            TaskState.ACTION_REQUIRED,
-            TaskState.READY_TO_MERGE,
-            TaskState.WAITING_REVIEWER,
-        }
-    ),
+    TaskState.CI_PENDING: frozenset({
+        TaskState.IN_REVIEW, TaskState.IN_PROGRESS}) | _CANCEL,
+    TaskState.IN_REVIEW: frozenset({
+        TaskState.ACTION_REQUIRED, TaskState.READY_TO_MERGE,
+        TaskState.WAITING_REVIEWER, TaskState.ESCALATED,
+        TaskState.WAITING_AUTH}) | _CANCEL,
     # Sem família distinta disponível estaciona; nunca autoaprova.
-    TaskState.WAITING_REVIEWER: frozenset({TaskState.IN_REVIEW}),
-    TaskState.ACTION_REQUIRED: frozenset({TaskState.RETEST}),
-    TaskState.RETEST: frozenset({TaskState.CI_PENDING, TaskState.IN_REVIEW}),
+    TaskState.WAITING_REVIEWER: frozenset({
+        TaskState.IN_REVIEW, TaskState.ESCALATED,
+        TaskState.WAITING_AUTH}) | _CANCEL,
+    TaskState.ACTION_REQUIRED: frozenset({
+        TaskState.RETEST, TaskState.ESCALATED,
+        TaskState.WAITING_AUTH}) | _CANCEL,
+    TaskState.RETEST: frozenset({
+        TaskState.CI_PENDING, TaskState.IN_REVIEW}) | _CANCEL,
     # Gate pode reabrir (novo achado, CI quebrou) antes do merge.
-    TaskState.READY_TO_MERGE: frozenset(
-        {TaskState.MERGED, TaskState.ACTION_REQUIRED}
-    ),
+    TaskState.READY_TO_MERGE: frozenset({
+        TaskState.MERGED, TaskState.ACTION_REQUIRED}) | _CANCEL,
+    # Merge feito não cancela nem escala: só pós-merge.
     TaskState.MERGED: frozenset({TaskState.POST_MERGE_CHECK}),
     # Terminal: falha no pós-merge vira tarefa nova (revert/correção),
     # não reabre esta.
     TaskState.POST_MERGE_CHECK: frozenset(),
+    # Retomada após decisão humana registrada. O mapa puro lista os
+    # destinos possíveis; o store restringe pelo estado de origem
+    # (RESUME_TARGETS) para escalação não virar atalho de gate.
+    TaskState.ESCALATED: frozenset({
+        TaskState.PROPOSED, TaskState.CONSENSUS, TaskState.READY,
+        TaskState.IN_REVIEW, TaskState.WAITING_REVIEWER,
+        TaskState.ACTION_REQUIRED}) | _CANCEL,
+    # Terminal, sem saída.
+    TaskState.CANCELLED: frozenset(),
+    # Retomada após reauth só para o estado de origem (store impõe);
+    # estacionar não consome rodada nem orçamento de review.
+    TaskState.WAITING_AUTH: frozenset({
+        TaskState.CONSENSUS, TaskState.IN_PROGRESS, TaskState.IN_REVIEW,
+        TaskState.WAITING_REVIEWER, TaskState.ACTION_REQUIRED}) | _CANCEL,
+}
+
+# De onde a tarefa estacionou/escalou -> para onde pode retomar.
+# WAITING_AUTH volta exatamente à origem; ESCALATED admite a decisão
+# humana fechar o impasse (ex.: CONSENSUS -> READY), nunca pular
+# para READY_TO_MERGE/MERGED.
+RESUME_TARGETS: dict[TaskState, dict[TaskState, frozenset[TaskState]]] = {
+    TaskState.WAITING_AUTH: {
+        origin: frozenset({origin})
+        for origin in (TaskState.CONSENSUS, TaskState.IN_PROGRESS,
+                       TaskState.IN_REVIEW, TaskState.WAITING_REVIEWER,
+                       TaskState.ACTION_REQUIRED)
+    },
+    TaskState.ESCALATED: {
+        TaskState.CONSENSUS: frozenset({
+            TaskState.CONSENSUS, TaskState.READY, TaskState.PROPOSED}),
+        TaskState.IN_REVIEW: frozenset({
+            TaskState.IN_REVIEW, TaskState.ACTION_REQUIRED,
+            TaskState.WAITING_REVIEWER}),
+        TaskState.WAITING_REVIEWER: frozenset({
+            TaskState.WAITING_REVIEWER, TaskState.IN_REVIEW}),
+        TaskState.ACTION_REQUIRED: frozenset({
+            TaskState.ACTION_REQUIRED, TaskState.IN_REVIEW}),
+    },
 }
 
 TERMINAL_STATES = frozenset(

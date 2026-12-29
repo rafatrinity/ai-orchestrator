@@ -1,6 +1,6 @@
 # Perfil declarativo deste repositório para o orquestrador.
-# Schema formal entra na fatia do validador de perfil; por enquanto
-# este arquivo é a fonte declarativa e deve continuar YAML válido.
+# Validado e consumido por orchestrator/profile.py (issue #17):
+# campo inválido ou chave desconhecida falha o verify (fail-closed).
 schema_version: 1
 repository: rafatrinity/ai-orchestrator
 default_branch: main
@@ -49,3 +49,7 @@ cron:
 state:
   # Estado operacional nunca é versionado neste repositório.
   location: local_sqlite_outside_repo
+
+tools:
+  # Allowlist do harness de agente (#4); vazia até o harness existir.
+  allowed: []

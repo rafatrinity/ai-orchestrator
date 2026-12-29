@@ -50,7 +50,12 @@ from pathlib import Path
 from typing import Any
 
 from .review import MAX_REVIEW_ROUNDS, GateResult
-from .states import InvalidTransition, TaskState, transition as _check_transition
+from .states import (
+    RESUME_TARGETS,
+    InvalidTransition,
+    TaskState,
+    transition as _check_transition,
+)
 
 SCHEMA_VERSION = 3
 
@@ -512,6 +517,27 @@ class Store:
                     raise GuardRejected(
                         f"{origin.value} -> {target_state.value} com gate "
                         f"aberto para {effective_head!r}: {'; '.join(reasons)}"
+                    )
+
+            if origin in RESUME_TARGETS and target_state is not TaskState.CANCELLED:
+                # Retomada de ESCALATED/WAITING_AUTH restrita pela
+                # origem registrada no evento de entrada (issue #11):
+                # estacionar/escalar não é atalho para pular CI/gate.
+                entry = self._conn.execute(
+                    "SELECT from_state FROM events WHERE task_id = ?"
+                    " AND kind = 'transition' AND to_state = ?"
+                    " ORDER BY id DESC LIMIT 1",
+                    (task_id, origin.value),
+                ).fetchone()
+                parked_from = entry["from_state"] if entry else None
+                allowed = RESUME_TARGETS[origin].get(
+                    TaskState(parked_from)) if parked_from else None
+                if allowed is None or target_state not in allowed:
+                    raise GuardRejected(
+                        f"{origin.value} -> {target_state.value} sem "
+                        f"origem válida registrada (estacionou de "
+                        f"{parked_from!r}); retomada só para "
+                        f"{sorted(t.value for t in allowed) if allowed else []}"
                     )
 
             if origin is TaskState.RETEST and target_state is TaskState.IN_REVIEW:

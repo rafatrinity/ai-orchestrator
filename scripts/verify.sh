@@ -4,5 +4,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 python3 -m compileall -q orchestrator tests
-python3 -c "import yaml; yaml.safe_load(open('orchestrator.yml'))"
+python3 -m orchestrator.profile orchestrator.yml
 python3 -m unittest discover -s tests -v

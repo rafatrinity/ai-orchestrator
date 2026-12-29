@@ -287,5 +287,44 @@ class StoreTest(unittest.TestCase):
                 self.store.acquire_lock("x", "a", ttl_seconds=bad)
 
 
+class ResumeGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "state.sqlite3")
+        self.n = 0
+
+    def tearDown(self):
+        self.store.close(); self.tmp.cleanup()
+
+    def go(self, target, task="t1"):
+        self.n += 1
+        return self.store.transition(task, target, run_id=f"r{self.n}")
+
+    def test_waiting_auth_resumes_only_to_origin(self):
+        self.store.create_task("t1", run_id="c")
+        for t in ("CONSENSUS", "READY", "IN_PROGRESS", "WAITING_AUTH"):
+            self.go(t)
+        # Origem IN_PROGRESS: pular para IN_REVIEW (sem CI) é recusado
+        # e nada grava.
+        with self.assertRaises(GuardRejected):
+            self.go("IN_REVIEW")
+        self.assertEqual(self.store.get_task("t1")["state"], "WAITING_AUTH")
+        self.go("IN_PROGRESS")
+        self.assertEqual(self.store.get_task("t1")["state"], "IN_PROGRESS")
+
+    def test_escalated_resume_restricted_by_origin(self):
+        self.store.create_task("t1", run_id="c")
+        self.go("CONSENSUS"); self.go("ESCALATED")
+        with self.assertRaises(GuardRejected):
+            self.go("IN_REVIEW")
+        self.go("READY")  # decisão humana fecha o consenso
+
+    def test_cancelled_terminal_in_store(self):
+        self.store.create_task("t1", run_id="c")
+        self.go("CANCELLED")
+        with self.assertRaises(InvalidTransition):
+            self.go("CONSENSUS")
+
+
 if __name__ == "__main__":
     unittest.main()
