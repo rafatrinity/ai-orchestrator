@@ -19,6 +19,17 @@ process:
   max_review_rounds: 3
   review_items: REV-XXX
   docs_sync_gate: true
+  # Allowlist de famílias é constante do núcleo
+  # (orchestrator/families.py); perfil de repo não inventa família.
+  family_allowlist: core_constant
+
+providers:
+  # Defaults do gateway (orchestrator/providers.py); estado de cada
+  # canal vive no SQLite local, nunca neste arquivo.
+  default_quota_cooldown_seconds: 3600
+  latency_failure_threshold: 3
+  latency_cooldown_seconds: 300
+  default_lease_ttl_seconds: 3600
 
 autonomy:
   # Objetivo: merge autônomo via GitHub App porteiro (ADR 0001).

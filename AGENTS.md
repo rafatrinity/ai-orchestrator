@@ -57,6 +57,21 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
    novo commit (head conhecido e igual ao registrado), senão volta
    por `CI_PENDING`. `head_sha` vazio/espaços é rejeitado em toda
    escrita.
+10. **Provider gateway e famílias.** Família de modelo vem da
+    allowlist do núcleo (`orchestrator/families.py`, constante —
+    perfil de repo não inventa família; typo não satisfaz revisão
+    cruzada). O gateway (`orchestrator/providers.py`, issue #3) só
+    seleciona canal `HEALTHY` com capability e vaga de concorrência
+    (lease com expiração); revisão exclui a família do autor e, sem
+    família distinta, devolve `WAITING_REVIEWER`. Quota marca
+    `COOLDOWN_QUOTA` com `cooldown_until` exato que nunca encurta;
+    cooldown vencido só habilita probe, e só sucesso de probe
+    reabilita. Auth/CAPTCHA marca `DEGRADED_AUTH` sem expiração nem
+    probe (recuperação explícita, notificação ao humano pelo
+    chamador). Latência degrada por limiar de timeouts consecutivos.
+    Tetos por tarefa (rodadas/requests/tokens) são atômicos e
+    fail-closed sem orçamento registrado. Re-registrar canal ou
+    alternar kill-switch nunca reseta o circuit breaker.
 
 ## Autonomia e merge (estado atual)
 

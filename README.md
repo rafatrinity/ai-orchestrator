@@ -45,6 +45,18 @@ Cada PR carrega `.orchestrator/review.json` com o review estruturado
 mais recente; o workflow `review-gate` valida o arquivo e falha
 fechado sem ele ou com gate aberto (contrato no `AGENTS.md`).
 
+O provider gateway (`orchestrator/providers.py`) decide qual canal
+(provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
+a chamada: estado persistido no store (schema v2), seleção por
+capability excluindo a família do autor na revisão
+(`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
+circuit breaker de cota com `cooldown_until` exato e probe
+half-open, `DEGRADED_AUTH` sem loop em CAPTCHA/login, degradação por
+latência, leases de concorrência com expiração e tetos por tarefa
+(rodadas/requests/tokens) atômicos. Famílias de modelo vêm da
+allowlist do núcleo (`orchestrator/families.py`): typo não cria
+família nova.
+
 ## Decisões
 
 As decisões fundadoras estão em

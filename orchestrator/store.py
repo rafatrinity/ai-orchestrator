@@ -1,7 +1,8 @@
 """Store SQLite do motor determinístico.
 
-Estado operacional (tarefas, eventos, runs, locks, registros de gate)
-vive fora do repositório versionado: o caminho default é
+Estado operacional (tarefas, eventos, runs, locks, registros de gate,
+estado de provedores/leases/orçamentos do gateway — schema v2) vive
+fora do repositório versionado: o caminho default é
 ``~/.local/state/ai-orchestrator/state.sqlite3`` (ou a variável de
 ambiente ``ORCHESTRATOR_STATE_DB``); testes passam um caminho tmp.
 
@@ -44,7 +45,7 @@ from typing import Any
 from .review import GateResult
 from .states import InvalidTransition, TaskState, transition as _check_transition
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
@@ -123,6 +124,56 @@ BEGIN SELECT RAISE(ABORT, 'gate_records é append-only'); END;
 CREATE TRIGGER IF NOT EXISTS gate_records_no_delete
 BEFORE DELETE ON gate_records
 BEGIN SELECT RAISE(ABORT, 'gate_records é append-only'); END;
+CREATE TABLE IF NOT EXISTS provider_state (
+    channel_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    family TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN (
+        'HEALTHY', 'COOLDOWN_QUOTA', 'DEGRADED_LATENCY',
+        'DEGRADED_AUTH', 'DISABLED'
+    )),
+    cooldown_until REAL,
+    capabilities TEXT NOT NULL DEFAULT '[]',
+    concurrency_limit INTEGER NOT NULL CHECK (concurrency_limit >= 1),
+    consecutive_latency_failures INTEGER NOT NULL DEFAULT 0
+        CHECK (consecutive_latency_failures >= 0),
+    last_error_kind TEXT,
+    disabled_from_status TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS provider_leases (
+    lease_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES provider_state(channel_id),
+    probe INTEGER NOT NULL DEFAULT 0 CHECK (probe IN (0, 1)),
+    acquired_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS provider_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id TEXT NOT NULL REFERENCES provider_state(channel_id),
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS provider_events_no_update
+BEFORE UPDATE ON provider_events
+BEGIN SELECT RAISE(ABORT, 'provider_events é append-only'); END;
+CREATE TRIGGER IF NOT EXISTS provider_events_no_delete
+BEFORE DELETE ON provider_events
+BEGIN SELECT RAISE(ABORT, 'provider_events é append-only'); END;
+CREATE TABLE IF NOT EXISTS task_budgets (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+    max_rounds INTEGER NOT NULL CHECK (max_rounds >= 0),
+    max_requests INTEGER NOT NULL CHECK (max_requests >= 0),
+    max_tokens INTEGER NOT NULL CHECK (max_tokens >= 0),
+    used_rounds INTEGER NOT NULL DEFAULT 0 CHECK (used_rounds >= 0),
+    used_requests INTEGER NOT NULL DEFAULT 0 CHECK (used_requests >= 0),
+    used_tokens INTEGER NOT NULL DEFAULT 0 CHECK (used_tokens >= 0),
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -195,11 +246,19 @@ class Store:
                 row = conn.execute(
                     "SELECT value FROM schema_meta WHERE key='schema_version'"
                 ).fetchone()
-                if row is not None and int(row["value"]) > SCHEMA_VERSION:
-                    raise StoreError(
-                        f"banco em schema v{row['value']}, motor suporta até "
-                        f"v{SCHEMA_VERSION}; recusando interpretar"
-                    )
+                if row is not None:
+                    try:
+                        current = int(row["value"])
+                    except (TypeError, ValueError):
+                        raise StoreError(
+                            f"schema_version inválida: {row['value']!r}; "
+                            "recusando interpretar"
+                        ) from None
+                    if current > SCHEMA_VERSION:
+                        raise StoreError(
+                            f"banco em schema v{row['value']}, motor suporta "
+                            f"até v{SCHEMA_VERSION}; recusando interpretar"
+                        )
             statement = ""
             for line in _SCHEMA.splitlines(keepends=True):
                 statement += line
@@ -208,9 +267,12 @@ class Store:
                     statement = ""
             if statement.strip():
                 conn.execute(statement)
+            # DDL é todo IF NOT EXISTS (v1 -> v2 só acrescenta tabelas);
+            # a versão gravada avança na mesma transação.
             conn.execute(
-                "INSERT OR IGNORE INTO schema_meta (key, value)"
-                " VALUES ('schema_version', ?)",
+                "INSERT INTO schema_meta (key, value)"
+                " VALUES ('schema_version', ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(SCHEMA_VERSION),),
             )
         except BaseException:

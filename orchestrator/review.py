@@ -3,6 +3,10 @@
 Nenhum PR fica pronto para merge com item REV-XXX pendente, autor e
 revisor da mesma família, docs desatualizados ou CI não verde.
 
+Famílias de autor/revisor vêm da allowlist do núcleo
+(``orchestrator/families.py``, issue #9): desconhecida é erro de
+schema, com normalização strip/casefold antes da checagem.
+
 Fail-closed em tudo: valor ausente, de tipo errado ou não confirmado
 bloqueia — nunca libera. Em especial, o gate exige ``ci_green is
 True`` explícito; ``None``/omitido significa "CI não confirmado" e
@@ -16,6 +20,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any
+
+from .families import KNOWN_FAMILIES, normalize_family
 
 VERDICTS = frozenset({"APPROVED", "REJECTED", "CHANGES_REQUESTED"})
 DOCS_SYNC_VALUES = frozenset({"SYNCED", "STALE"})
@@ -132,6 +138,14 @@ def validate_review(review: Any) -> list[str]:
     for name in ("author_family", "reviewer_family"):
         if not _nonempty_str(review.get(name)):
             errors.append(f"{name}: obrigatório e não vazio")
+        elif normalize_family(review[name]) is None:
+            # Allowlist (issue #9): typo não cria família nova capaz de
+            # satisfazer author_family != reviewer_family sem revisão
+            # cruzada real. Normalização strip/casefold antes da checagem.
+            errors.append(
+                f"{name}: família desconhecida {review[name]!r}; "
+                f"allowlist: {sorted(KNOWN_FAMILIES)}"
+            )
 
     round_no = review.get("round")
     if (
@@ -175,8 +189,10 @@ def evaluate_gate(review: Any, *, ci_green: bool | None = None) -> GateResult:
     reasons: list[str] = []
     if review["verdict"] != "APPROVED":
         reasons.append(f"veredito não aprovado: {review['verdict']}")
-    author = review["author_family"].strip().casefold()
-    reviewer = review["reviewer_family"].strip().casefold()
+    # validate_review já garantiu famílias da allowlist; normalizar de
+    # novo aqui mantém a comparação imune a caixa/espaço.
+    author = normalize_family(review["author_family"])
+    reviewer = normalize_family(review["reviewer_family"])
     if author == reviewer:
         reasons.append(
             "autor e revisor da mesma família "
