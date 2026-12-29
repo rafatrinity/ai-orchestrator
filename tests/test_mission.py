@@ -391,6 +391,58 @@ class MissionTest(unittest.TestCase):
         total_review = sum(a.review_calls for a in self.adapters.values())
         self.assertEqual(total_review, 1)
 
+    def test_expired_review_lease_resume_reconciles_without_recall(self):
+        # REV-016: lease do revisor vence entre o checkpoint bruto
+        # e a retomada — presente expirada ou já removida pelo
+        # cleanup, o orçamento reconcilia ao efetivo (idempotente)
+        # e o revisor não é rechamado.
+        now = [1000.0]
+        self.runner.clock = lambda: now[0]
+        self.gateway._clock = lambda: now[0]
+        for cleanup in (False, True):
+            with self.subTest(cleanup=cleanup):
+                # Fake padrão (casa autor/head reais) ajustando só
+                # o efetivo reportado.
+                for adapter in self.adapters.values():
+                    original = adapter.review
+
+                    def review(ctx, _orig=original):
+                        result = _orig(ctx)
+                        return ReviewResult(
+                            review=result.review,
+                            outcome=result.outcome,
+                            actual_requests=1, actual_tokens=250)
+                    adapter.review = review
+                def boom(step):
+                    if step == "review_raw_checkpoint":
+                        raise RuntimeError("interrompido")
+                self.runner.after_external = boom
+                task = f"r16-{cleanup}"
+                now[0] = 1000.0
+                self.runner.create(task, REPO, 16)
+                with self.assertRaises(RuntimeError):
+                    self.runner.run(task)
+                self.runner.after_external = None
+                # Lease (TTL 3600) vence antes da retomada.
+                now[0] = 1000.0 + 3601.0
+                if cleanup:
+                    # Cleanup de expiradas remove a lease: na
+                    # retomada ela é "inexistente", não "expirada".
+                    sel = self.gateway.acquire("code", now=now[0])
+                    self.assertTrue(sel.available)
+                    self.gateway.release(sel.lease_id)
+                result = self.runner.resume(task)
+                self.assertEqual(result["state"], "READY_TO_MERGE")
+                # Efetivo: autor 1000 + revisor 250 (reserva era
+                # 1000); rodada consumida uma vez.
+                self.assertEqual(result["cost"]["tokens"], 1250)
+                self.assertEqual(result["cost"]["requests"], 2)
+                self.assertEqual(result["cost"]["rounds"], 1)
+                for adapter in self.adapters.values():
+                    del adapter.review
+        total_review = sum(a.review_calls for a in self.adapters.values())
+        self.assertEqual(total_review, 2)  # 1 por missão, sem rechamada
+
     def test_same_family_reviewer_reconciles_zero(self):
         # REV-015: gateway devolvendo família do autor reconcilia a
         # reserva a zero antes de liberar (nada foi chamado).

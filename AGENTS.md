@@ -158,7 +158,11 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     ou com revisor da família do autor a reserva reconcilia a
     zero; `WAITING_REVIEWER` exclui canais falhos da rodada;
     exceção do adaptador vira `outcome=error` e o canal não é
-    reselecionado no mesmo papel+rodada. CI é reconsultado no head
+    reselecionado no mesmo papel+rodada. Lease do revisor vencida
+    na retomada — presente expirada ou já removida pelo cleanup —
+    reconcilia o orçamento ao efetivo de forma idempotente e
+    libera, sem rechamar; "inexistente" nunca é assumido como já
+    reconciliado. CI é reconsultado no head
     antes do revisor e antes de fechar o gate. `head_sha` do `inspect` vem só da
     tarefa no store. Fatia atual é fake
     (`--fake` obrigatório); adaptador real/sandbox é a #4, sem

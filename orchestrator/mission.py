@@ -615,14 +615,18 @@ class MissionRunner:
                 actual_tokens=raw["actual_tokens"])
         except GatewayError as exc:
             msg = str(exc)
-            if "lease inexistente" in msg:
-                # Já registrado antes de uma interrupção entre o
-                # record_outcome e a marca no checkpoint bruto.
-                pass
-            elif "expirada" in msg:
-                # Lease venceu esperando CI/retomada: reconcilia o
-                # orçamento ao efetivo e libera; o resultado bruto
-                # continua válido sem rechamar o revisor.
+            if "lease inexistente" in msg or "expirada" in msg:
+                # REV-016: lease vencida esperando CI/retomada — ou
+                # já removida pelo cleanup de expiradas, ou já
+                # registrada antes de uma interrupção entre o
+                # record_outcome e a marca no checkpoint bruto. Nos
+                # dois casos reconciliar é idempotente (mesmo
+                # efetivo não recobra; efetivo diferente é
+                # conflito) e release de expirada/inexistente é
+                # no-op seguro. Assumir "inexistente = já
+                # reconciliada" deixava a reserva cobrada quando o
+                # cleanup removia a lease antes da retomada. O
+                # resultado bruto continua válido sem rechamar.
                 self.gateway.reconcile_budget(
                     raw["lease_id"], actual_rounds=actual_rounds,
                     actual_requests=raw["actual_requests"],
