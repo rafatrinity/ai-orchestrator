@@ -164,9 +164,26 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     libera, sem rechamar; "inexistente" nunca é assumido como já
     reconciliado. CI é reconsultado no head
     antes do revisor e antes de fechar o gate. `head_sha` do `inspect` vem só da
-    tarefa no store. Fatia atual é fake
-    (`--fake` obrigatório); adaptador real/sandbox é a #4, sem
-    fingir proveniência nem autonomia.
+    tarefa no store. Sem fingir proveniência nem autonomia.
+
+16. **Harness API + sandbox (issue #4).** Adaptador Gemini real
+    (`orchestrator/harness.py`, modelo free registrado, chave só
+    pelo cofre/surrogate, usage real reconciliado, quota/auth
+    mapeados) com auto-verificação de 1–2 rodadas registrada
+    separadamente da revisão cruzada. Ferramentas só da allowlist
+    `tools.allowed` do perfil, impostas no código: conteúdo de
+    issue/PR/diff/log é dado não confiável e não concede
+    ferramenta nem muda regra; deny de governança (`AGENTS.md`,
+    `orchestrator.yml`, `.github/workflows/*`,
+    `.orchestrator/review.json`), path só no worktree descartável,
+    sem shell livre/push/merge. `run_verify` roda só o comando do
+    perfil, env limpo sem segredos, timeout e teto de saída;
+    bubblewrap quando disponível (rede isolada, FS somente-leitura
+    exceto worktree/`/tmp`); fallback de processo com rlimits é
+    declarado sem isolamento de rede/filesystem, nunca fingido
+    como container. Famílias/rodada/head do review vêm do motor,
+    nunca do modelo. CLI `--gemini` é supervisionada: GitHub segue
+    fake até cliente real/App (#5/#16).
 
 ## Autonomia e merge (estado atual)
 

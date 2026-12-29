@@ -84,15 +84,36 @@ CI é reconsultado no head antes do revisor e do gate; rodada de
 review só conta quando o review conclui. Custo por missão (rodadas,
 requests, tokens, tempo manual/decorrido) sai no `inspect`.
 `WAITING_REVIEWER`, cooldown com reroteamento, `WAITING_AUTH` e
-teto de orçamento são representados. Nesta fatia só o adaptador
-fake roda (`--fake` obrigatório); adaptador real/sandbox é a #4 e
-missão real pequena é critério restante da #16:
+teto de orçamento são representados. Missão real pequena segue
+critério restante da #16:
 
 ```bash
 ai-orchestrator-mission create m1 --fake --issue 16
 ai-orchestrator-mission run m1 --fake
 ai-orchestrator-mission inspect m1 --fake
 ```
+
+## Harness Gemini API + sandbox (issue #4)
+
+`orchestrator/harness.py`: adaptador Gemini API real
+(`gemini-4-hydrogen`, free tier; chave só pelo cofre, surrogate —
+nunca em código/log/env), usage real (`usageMetadata`) reconciliado
+no orçamento, 429→quota com retry-after, 401/403→auth. O agente
+propõe arquivos em JSON; quem impõe permissão é o código das
+ferramentas (allowlist `tools.allowed` do perfil:
+`read_file`/`search_text`/`write_file`/`run_verify`), com deny de
+governança (`AGENTS.md`, `orchestrator.yml`, `.github/workflows/*`,
+`.orchestrator/review.json`), path só dentro do worktree descartável
+e conteúdo de issue/diff tratado como dado não confiável. Sem shell
+livre, push ou merge. Auto-verificação de 1–2 rodadas roda o verify
+do perfil no sandbox e corrige com o log; evidência (diff, log,
+verificado/não verificado, riscos) fica separada da revisão cruzada.
+Sandbox: bubblewrap quando disponível (namespaces, rede isolada,
+filesystem somente-leitura exceto worktree/`/tmp`, env limpo sem
+segredos, timeout); sem bubblewrap, processo com env limpo +
+rlimits, declarado sem isolamento de rede/filesystem — Docker
+indisponível nesta VM. CLI supervisionada (GitHub ainda fake, sem
+push): `ai-orchestrator-mission run m1 --gemini --repo-path .`
 
 ## Decisões
 

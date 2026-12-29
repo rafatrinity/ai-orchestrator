@@ -44,6 +44,9 @@ class AuthorResult:
     retry_after_seconds: float | None = None
     actual_requests: int = 1
     actual_tokens: int = 1000
+    # Evidência do harness (#4): auto-verificação separada da revisão
+    # cruzada, diff, verificado/não verificado, riscos, sandbox.
+    evidence: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -304,7 +307,7 @@ class MissionRunner:
             "next_available_at", "notify_human", "manual_seconds",
             "started_at", "steps", "retryable",
             "pending_author", "pending_review", "pending_review_raw",
-            "failed_channels")}
+            "failed_channels", "evidence")}
         data["blocked_reason"] = None
         handler = {
             TaskState.PROPOSED: lambda: self._advance(task_id, data, TaskState.CONSENSUS),
@@ -407,8 +410,15 @@ class MissionRunner:
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
             return self._no_adapter(task_id, data, selection, channel)
+        mission = self.store.get_mission(task_id)
+        try:
+            issue = self.github.get_issue(
+                self.profile.repository, mission["issue_number"])
+        except Exception:
+            issue = {"number": mission["issue_number"]}
         ctx = {"task_id": task_id, "round": data["round"],
-               "issue_number": self.store.get_mission(task_id)["issue_number"],
+               "issue_number": mission["issue_number"], "issue": issue,
+               "branch": data.get("branch"),
                "review": data.get("review")}
         try:
             result = adapter.author(ctx)
@@ -440,6 +450,7 @@ class MissionRunner:
         # REV-003: checkpoint ANTES de qualquer efeito externo.
         pending = {"round": data["round"], "head_sha": result.head_sha,
                    "summary": result.summary,
+                   "evidence": result.evidence,
                    "author_family": channel.family,
                    "author_channel": channel.channel_id}
         data.update(author_family=channel.family,
@@ -463,7 +474,8 @@ class MissionRunner:
             f"{pending['round']}: {pending['summary']}")
         if self.after_external:
             self.after_external("author_pr")
-        data.update(pr_number=pr["number"], head_sha=pending["head_sha"])
+        data.update(pr_number=pr["number"], head_sha=pending["head_sha"],
+                    evidence=pending.get("evidence"))
         self._save(task_id, data)
         self._transition(task_id, TaskState.CI_PENDING,
                          head_sha=pending["head_sha"])
@@ -572,8 +584,15 @@ class MissionRunner:
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
             return self._no_adapter(task_id, data, selection, channel)
+        mission = self.store.get_mission(task_id)
+        try:
+            issue = self.github.get_issue(
+                self.profile.repository, mission["issue_number"])
+        except Exception:
+            issue = {"number": mission["issue_number"]}
         ctx = {"task_id": task_id, "round": data["round"],
-               "head_sha": data["head_sha"],
+               "head_sha": data["head_sha"], "issue": issue,
+               "diff": (data.get("evidence") or {}).get("diff", ""),
                "author_family": data["author_family"],
                "reviewer_family": channel.family}
         try:
@@ -773,15 +792,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", default="orchestrator.yml")
     parser.add_argument("--issue", type=int, default=16)
     parser.add_argument("--fake", action="store_true",
-                        help="obrigatório nesta fatia; adaptador real é #4")
+                        help="adaptadores fake (skeleton #16)")
+    parser.add_argument("--gemini", action="store_true",
+                        help="autor Gemini API real (#4); GitHub segue "
+                             "fake supervisionado, sem push/merge")
+    parser.add_argument("--repo-path", default=".",
+                        help="checkout local p/ worktree do harness")
     args = parser.parse_args(argv)
-    if not args.fake:
-        parser.error("só --fake nesta fatia; adaptador real é a issue #4")
+    if args.fake == args.gemini:
+        parser.error("escolha exatamente um: --fake ou --gemini")
     profile = load_profile(args.profile)
     db = Path(args.db) if args.db else Path(
         "~/.local/state/ai-orchestrator/state.sqlite3").expanduser()
     runner, github, fake_path = _fake_runner(
         db, args.profile, args.issue, profile.repository)
+    if args.gemini:
+        from .harness import GeminiAdapter
+        runner.gateway.register_channel(
+            "gemini-api", provider="gemini", model="gemini-4-hydrogen",
+            channel="api", family="google",
+            capabilities=["code", "review"])
+        # Autor real: fake-google fora; revisor fake-anthropic fica
+        # como família distinta supervisionada até outro adaptador real.
+        runner.gateway.set_disabled("fake-google", True)
+        runner.adapters["gemini-api"] = GeminiAdapter(
+            repo_path=Path(args.repo_path), profile=profile)
     try:
         if args.command == "create":
             result = runner.create(args.task_id, profile.repository, args.issue)
