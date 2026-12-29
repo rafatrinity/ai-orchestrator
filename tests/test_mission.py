@@ -33,7 +33,7 @@ class MissionTest(unittest.TestCase):
         self.gateway = ProviderGateway.from_profile(
             self.store, self.profile, clock=lambda: 1000.0)
         self.github = FakeGitHubClient(
-            {(REPO, 16): {"number": 16, "state": "open", "title": "x"}})
+            {(REPO, 16): {"number": 16, "state": "open", "title": "x", "body": "escopo"}})
         self.adapters = {
             "fake-google": FakeAgentAdapter(),
             "fake-anthropic": FakeAgentAdapter(),
@@ -593,6 +593,10 @@ class PreMissionGateTest(unittest.TestCase):
             self.adapters["groq-gpt-oss"] = self._real_adapter(
                 review_items=review_items)
         self.github.changed = changed if changed is not None else []
+        # #33: base remota fixada = HEAD do repo local do adaptador.
+        self.github.branch_shas[(REPO, "main")] = subprocess.run(
+            ["git", "-C", str(self._repo()), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True).stdout.strip()
         return MissionRunner(
             self.store, self.gateway, self.github, self.adapters,
             self.profile, clock=lambda: 1000.0,
@@ -716,3 +720,87 @@ class PreMissionGateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MissionIntegrityTest(unittest.TestCase):
+    """#33: get_issue fail-closed, base_sha, lock/fencing."""
+
+    setUp = MissionTest.setUp
+    tearDown = MissionTest.tearDown
+
+    def test_create_incomplete_issue_fails_no_task(self):
+        self.github.issues[(REPO, 16)] = {"number": 16, "title": "x"}
+        with self.assertRaises(MissionError):
+            self.runner.create("bad1", REPO, 16)
+        self.assertIsNone(self.store.get_task("bad1"))
+
+    def test_get_issue_failure_author_never_called_no_budget(self):
+        self.runner.create("g1", REPO, 16)
+        original = self.github.get_issue
+        self.github.get_issue = lambda repo, number: (_ for _ in ()).throw(
+            RuntimeError("rede caiu"))
+        try:
+            result = self.runner.run("g1")
+        finally:
+            self.github.get_issue = original
+        self.assertEqual(result["state"], "IN_PROGRESS")
+        self.assertIn("get_issue", result["blocked_reason"])
+        self.assertEqual(
+            sum(a.author_calls for a in self.adapters.values()), 0)
+        self.assertEqual(result["cost"]["requests"], 0)
+        self.assertEqual(result["cost"]["fake_requests"], 0)
+
+    def test_base_moved_before_author_blocks_no_pr(self):
+        created = self.runner.create("b1", REPO, 16)
+        self.assertEqual(len(created["base_sha"]), 40)
+        self.github.branch_shas[(REPO, "main")] = "f" * 40
+        result = self.runner.run("b1")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        self.assertEqual(
+            sum(a.author_calls for a in self.adapters.values()), 0)
+        self.assertEqual(len(self.github.prs), 0)
+
+    def test_base_moved_before_review_blocks_reviewer(self):
+        self.runner.create("b2", REPO, 16)
+        result = self.runner.run("b2", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.github.branch_shas[(REPO, "main")] = "e" * 40
+        result = self.runner.resume("b2")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertEqual(
+            sum(a.review_calls for a in self.adapters.values()), 0)
+
+    def test_lock_other_executor_does_not_execute(self):
+        self.runner.create("l1", REPO, 16)
+        token = self.store.acquire_fenced_lock(
+            "mission:l1", "outro-executor", ttl_seconds=60, now=1000.0)
+        self.assertIsNotNone(token)
+        result = self.runner.run("l1")
+        self.assertTrue(result["lock_blocked"])
+        self.assertEqual(result["state"], "PROPOSED")
+        self.assertEqual(
+            sum(a.author_calls for a in self.adapters.values()), 0)
+        self.store.release_fenced_lock("mission:l1", "outro-executor",
+                                       token)
+        result = self.runner.resume("l1")
+        self.assertEqual(result["state"], "ESCALATED")  # fake
+
+    def test_stale_executor_write_refused_after_takeover(self):
+        from orchestrator.store import FencingError
+        self.runner.create("l2", REPO, 16)
+        with self.runner._mission_lock("l2") as acquired:
+            self.assertTrue(acquired)
+            # Lock expira e outro executor assume com token maior.
+            token = self.store.acquire_fenced_lock(
+                "mission:l2", "novo-executor", ttl_seconds=60,
+                now=1000.0 + self.runner.lock_ttl_seconds + 1)
+            self.assertIsNotNone(token)
+            data = self.runner.inspect("l2")
+            with self.assertRaises(FencingError):
+                self.runner._save("l2", dict(data))
+            with self.assertRaises(FencingError):
+                self.runner._transition(
+                    "l2", __import__("orchestrator.states",
+                                     fromlist=["TaskState"]).TaskState.CONSENSUS)

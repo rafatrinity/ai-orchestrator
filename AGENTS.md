@@ -284,6 +284,33 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     timestamps, id maior) é o check mais recente e esconde
     sucesso antigo nos dois clientes de check-runs.
 
+19. **Governança do verificador + integridade da missão (issues
+    #32/#33, review geral 2).** Deny de governança inclui
+    `scripts/verify.sh`, `pyproject.toml`, `.orchestrator/*`,
+    `.gitattributes` e `.gitmodules`, além dos anteriores: o
+    agente não edita o que decide se o trabalho está correto.
+    Sync-back do sandbox valida governança contra o seed antes de
+    espelhar — verify que modifica/apaga/cria governança não
+    sincroniza nada de volta (`ORCH_GOVERNANCE_SYNC_DENIED`), e
+    verify/commit recusam governança divergente da `base_sha`.
+    Git do harness é plumbing isolado: worktree `--no-checkout`
+    populado por `ls-tree`/`cat-file` da base (sem smudge filter,
+    sem post-checkout hook, sem copytree), commit por
+    `hash-object --no-filters` + `update-index` + `commit-tree`
+    (sem clean filter/hook), diff `--no-textconv --no-ext-diff`,
+    `core.hooksPath=/dev/null` e config global/systema fora.
+    Missão só avança com issue completa (`get_issue` fail-closed:
+    number/state/title/body conferidos antes de adquirir canal —
+    falha não chama adaptador nem consome orçamento) e com
+    `base_sha` remota fixada na criação, reconferida antes de
+    autor/PR/review/gate: base movida bloqueia com notificação
+    (rebase+reteste ou escalação humana, nunca gate sobre diff
+    velho). Lock por missão com fencing token monotônico (store
+    schema v7, tombstone sem reset): dois executores não executam
+    a mesma missão e escrita de executor obsoleto — save,
+    transição e checkpoint de review — é recusada na mesma
+    transação da escrita.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

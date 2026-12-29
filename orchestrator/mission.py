@@ -10,7 +10,7 @@ Idempotência externa: branch/PR/comentário são ``ensure_*``/
 ``comment_once`` por chave determinística (branch da missão, marker
 do passo); transições usam ``run_id`` determinístico por passo.
 Interromper entre efeito externo e transição e retomar não duplica
-PR nem comentário. Estado da missão persiste no store (schema v6).
+PR nem comentário. Estado da missão persiste no store (schema v7).
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ import hashlib
 import json
 import re
 import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -31,7 +33,7 @@ from .profile import Profile, load_profile
 from .providers import BudgetExceeded, GatewayError, ProviderGateway
 from .review import GateResult, evaluate_gate, validate_review
 from .states import TaskState
-from .store import Store, StoreError
+from .store import FencingError, Store, StoreError
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -150,6 +152,7 @@ class ReviewResult:
 
 class GitHubClient(Protocol):
     def get_issue(self, repo: str, number: int) -> dict[str, Any]: ...
+    def branch_sha(self, repo: str, branch: str) -> str: ...
     def ensure_branch(self, repo: str, branch: str,
                       head_sha: str | None = None) -> str: ...
     def ensure_pr(self, repo: str, branch: str, base: str,
@@ -177,6 +180,8 @@ class FakeGitHubClient:
         self.prs: dict[tuple[str, str], dict[str, Any]] = {}
         self.comments: dict[tuple[str, int, str], str] = {}
         self.check_map: dict[str, dict[str, str]] = {}
+        self.branch_shas: dict[tuple[str, str], str] = {}
+        self.branch_heads: dict[tuple[str, str], str] = {}
         self.calls = {"ensure_pr": 0, "comment_once": 0}
 
     def get_issue(self, repo, number):
@@ -185,8 +190,15 @@ class FakeGitHubClient:
             raise MissionError(f"issue inexistente no fake: {repo}#{number}")
         return dict(issue)
 
+    def branch_sha(self, repo, branch):
+        if (repo, branch) in self.branch_shas:
+            return self.branch_shas[(repo, branch)]
+        return hashlib.sha256(f"{repo}:{branch}".encode()).hexdigest()[:40]
+
     def ensure_branch(self, repo, branch, head_sha=None):
         self.branches.add((repo, branch))
+        if head_sha:
+            self.branch_heads[(repo, branch)] = head_sha
         return branch
 
     def ensure_pr(self, repo, branch, base, title, body):
@@ -221,7 +233,8 @@ class FakeGitHubClient:
             and sha in self.check_map else None
 
     def is_ancestor(self, repo, ancestor, descendant):
-        return ancestor == descendant or ancestor in self.check_map
+        return (ancestor == descendant or ancestor in self.check_map
+                or descendant in self.branch_heads.values())
 
     def issue_exists(self, repo, number):
         return (repo, number) in self.issues
@@ -236,6 +249,8 @@ class FakeGitHubClient:
             "prs": [[r, b, v] for (r, b), v in self.prs.items()],
             "comments": [[r, n, m, v] for (r, n, m), v in self.comments.items()],
             "check_map": self.check_map, "default_check": self.default_check,
+            "branch_shas": [[r, b, v] for (r, b), v in self.branch_shas.items()],
+            "branch_heads": [[r, b, v] for (r, b), v in self.branch_heads.items()],
         }
 
     @classmethod
@@ -246,6 +261,8 @@ class FakeGitHubClient:
         fake.prs = {(r, b): v for r, b, v in data.get("prs", [])}
         fake.comments = {(r, n, m): v for r, n, m, v in data.get("comments", [])}
         fake.check_map = data.get("check_map", {})
+        fake.branch_shas = {(r, b): v for r, b, v in data.get("branch_shas", [])}
+        fake.branch_heads = {(r, b): v for r, b, v in data.get("branch_heads", [])}
         return fake
 
 
@@ -307,8 +324,123 @@ class MissionRunner:
     # Gancho de teste/interrupção: chamado após efeito externo,
     # antes da transição que o registra.
     after_external: Callable[[str], None] | None = None
+    # #33 lock/fencing por missão: identidade deste executor e
+    # token vigente por tarefa enquanto run/step/create executa.
+    executor_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    lock_ttl_seconds: float = 1800.0
+    _held_locks: dict[str, int] = field(default_factory=dict, repr=False)
+    _lock_depth: dict[str, int] = field(default_factory=dict, repr=False)
 
     # -- criação/inspeção --------------------------------------------
+
+
+    # -- lock/fencing + issue/base fail-closed (#33) ------------------
+
+    @contextmanager
+    def _mission_lock(self, task_id: str):
+        """Lock por missão com fencing; rende False se outro executor.
+
+        Reentrante no mesmo runner (run -> step). Token fica em
+        ``_held_locks`` e toda escrita da missão o confere no store
+        na mesma transação: takeover após expiração emite token
+        maior e a escrita do executor obsoleto é recusada.
+        """
+        if task_id in self._held_locks:
+            self._lock_depth[task_id] = self._lock_depth.get(task_id, 1) + 1
+            try:
+                yield True
+            finally:
+                self._lock_depth[task_id] -= 1
+            return
+        token = self.store.acquire_fenced_lock(
+            f"mission:{task_id}", self.executor_id,
+            ttl_seconds=self.lock_ttl_seconds, now=self.clock())
+        if token is None:
+            yield False
+            return
+        self._held_locks[task_id] = token
+        self._lock_depth[task_id] = 1
+        try:
+            yield True
+        finally:
+            self._held_locks.pop(task_id, None)
+            self._lock_depth.pop(task_id, None)
+            self.store.release_fenced_lock(
+                f"mission:{task_id}", self.executor_id, token)
+
+    def _fence(self, task_id: str) -> tuple[str, str, int]:
+        token = self._held_locks.get(task_id)
+        if token is None:
+            raise MissionError(
+                f"escrita na missão {task_id} sem lock/fencing vigente")
+        # Renova o dono vigente (mesmo token) p/ passo longo não
+        # expirar no meio; se já perdeu, acquire devolve None/outro
+        # token e o assert abaixo recusa.
+        renewed = self.store.acquire_fenced_lock(
+            f"mission:{task_id}", self.executor_id,
+            ttl_seconds=self.lock_ttl_seconds, now=self.clock())
+        if renewed != token:
+            raise FencingError(
+                f"fencing obsoleto p/ mission:{task_id}; escrita recusada")
+        return (f"mission:{task_id}", self.executor_id, token)
+
+    def _assert_fence(self, task_id: str) -> None:
+        self.store.assert_fence(self._fence(task_id), now=self.clock())
+
+    def _lock_blocked(self, task_id: str) -> dict[str, Any]:
+        info = self.inspect(task_id)
+        return {**info, "lock_blocked": True, "retryable": True,
+                "blocked_reason": (
+                    "missão com lock de outro executor; "
+                    "não executou (fencing #33)")}
+
+    def _fetch_issue(self, issue_number: int) -> dict[str, Any]:
+        """Issue completa ou MissionError — nunca escopo degradado."""
+        try:
+            issue = self.github.get_issue(
+                self.profile.repository, issue_number)
+        except Exception as exc:
+            raise MissionError(
+                f"get_issue falhou ({type(exc).__name__}); "
+                "missão não avança com escopo degradado") from None
+        if not isinstance(issue, dict) \
+                or issue.get("number") != issue_number \
+                or issue.get("state") != "open" \
+                or not isinstance(issue.get("title"), str) \
+                or not issue["title"].strip() \
+                or not isinstance(issue.get("body"), str):
+            raise MissionError(
+                "issue incompleta/não confiável (number/state/title/"
+                "body); missão não avança com escopo degradado")
+        return issue
+
+    def _fetch_base_sha(self) -> str:
+        try:
+            base = self.github.branch_sha(
+                self.profile.repository, self.profile.default_branch)
+        except Exception as exc:
+            raise MissionError(
+                f"base_sha remota indisponível ({type(exc).__name__}); "
+                "fail-closed") from None
+        if not isinstance(base, str) or not _SHA.fullmatch(base):
+            raise MissionError(f"base_sha remota inválida: {base!r}")
+        return base
+
+    def _base_moved_reason(self, data: dict[str, Any]) -> str | None:
+        """None se base segue a registrada; motivo se moveu/sumiu."""
+        recorded = data.get("base_sha")
+        if not isinstance(recorded, str) or not _SHA.fullmatch(recorded):
+            return "missão sem base_sha registrada; fail-closed (#33)"
+        try:
+            current = self._fetch_base_sha()
+        except MissionError as exc:
+            return str(exc)
+        if current != recorded:
+            return (f"base {self.profile.default_branch} moveu "
+                    f"({recorded[:12]} -> {current[:12]}); diff/CI/"
+                    "review velhos não fecham gate — exige rebase+"
+                    "reteste ou escalação humana")
+        return None
 
     def create(self, task_id: str, repo: str, issue_number: int, *,
                max_requests: int = 20, max_tokens: int = 100_000,
@@ -316,36 +448,44 @@ class MissionRunner:
         if repo != self.profile.repository:
             raise MissionError(
                 f"repo {repo!r} fora do perfil {self.profile.repository!r}")
-        existing = self.store.get_mission(task_id)
-        if existing is not None:
-            if (existing["repo"], existing["issue_number"]) != (repo, issue_number):
-                raise MissionError(f"missão {task_id!r} já existe para outra issue")
+        with self._mission_lock(task_id) as acquired:
+            if not acquired:
+                raise MissionError(
+                    f"missão {task_id!r} com lock de outro executor")
+            existing = self.store.get_mission(task_id)
+            if existing is not None:
+                if (existing["repo"], existing["issue_number"]) != (repo, issue_number):
+                    raise MissionError(f"missão {task_id!r} já existe para outra issue")
+                return self.inspect(task_id)
+            # #33 fail-closed antes de criar tarefa/orçamento:
+            # issue completa + base_sha remota fixada na criação.
+            self._fetch_issue(issue_number)
+            base_sha = self._fetch_base_sha()
+            now = self.clock()
+            self.store.create_task(task_id, run_id=f"{task_id}:create", repo=repo)
+            self.gateway.set_budget(
+                task_id, max_rounds=self.profile.max_review_rounds,
+                max_requests=max_requests, max_tokens=max_tokens)
+            data = {
+                "branch": f"mission/{task_id}", "pr_number": None,
+                "base_sha": base_sha,
+                "base_branch": self.profile.default_branch,
+                "author_family": None, "author_channel": None,
+                "reviewer_family": None, "reviewer_channel": None,
+                "round": 1, "head_sha": None, "review": None,
+                "gate_reasons": [], "blocked_reason": None,
+                "next_available_at": None, "notify_human": False,
+                "manual_seconds": manual_seconds, "started_at": now,
+                "steps": 0, "retryable": False,
+                "pending_author": None, "pending_review": None,
+                "pending_review_raw": None,
+                "failed_channels": {},
+                "author_fake": False, "reviewer_fake": False,
+                "fake_cost": {"requests": 0, "tokens": 0, "rounds": 0},
+            }
+            self.store.save_mission(task_id, repo, issue_number, data,
+                                    now=now, fence=self._fence(task_id))
             return self.inspect(task_id)
-        issue = self.github.get_issue(repo, issue_number)
-        if issue.get("state", "open") != "open":
-            raise MissionError(f"issue {repo}#{issue_number} não está aberta")
-        now = self.clock()
-        self.store.create_task(task_id, run_id=f"{task_id}:create", repo=repo)
-        self.gateway.set_budget(
-            task_id, max_rounds=self.profile.max_review_rounds,
-            max_requests=max_requests, max_tokens=max_tokens)
-        data = {
-            "branch": f"mission/{task_id}", "pr_number": None,
-            "author_family": None, "author_channel": None,
-            "reviewer_family": None, "reviewer_channel": None,
-            "round": 1, "head_sha": None, "review": None,
-            "gate_reasons": [], "blocked_reason": None,
-            "next_available_at": None, "notify_human": False,
-            "manual_seconds": manual_seconds, "started_at": now,
-            "steps": 0, "retryable": False,
-            "pending_author": None, "pending_review": None,
-            "pending_review_raw": None,
-            "failed_channels": {},
-            "author_fake": False, "reviewer_fake": False,
-            "fake_cost": {"requests": 0, "tokens": 0, "rounds": 0},
-        }
-        self.store.save_mission(task_id, repo, issue_number, data, now=now)
-        return self.inspect(task_id)
 
     def inspect(self, task_id: str) -> dict[str, Any]:
         mission = self.store.get_mission(task_id)
@@ -384,18 +524,21 @@ class MissionRunner:
     # -- loop ----------------------------------------------------------
 
     def run(self, task_id: str, *, max_steps: int = 30) -> dict[str, Any]:
-        for _ in range(max_steps):
-            before = self.inspect(task_id)
-            if before["state"] in ("READY_TO_MERGE", "MERGED",
-                                   "POST_MERGE_CHECK", "CANCELLED",
-                                   "ESCALATED"):
-                break
-            after = self.step(task_id)
-            if after["state"] == before["state"] and \
-                    after.get("blocked_reason") and \
-                    not after.get("retryable"):
-                break
-        return self.inspect(task_id)
+        with self._mission_lock(task_id) as acquired:
+            if not acquired:
+                return self._lock_blocked(task_id)
+            for _ in range(max_steps):
+                before = self.inspect(task_id)
+                if before["state"] in ("READY_TO_MERGE", "MERGED",
+                                       "POST_MERGE_CHECK", "CANCELLED",
+                                       "ESCALATED"):
+                    break
+                after = self._step_locked(task_id)
+                if after["state"] == before["state"] and \
+                        after.get("blocked_reason") and \
+                        not after.get("retryable"):
+                    break
+            return self.inspect(task_id)
 
     resume = run
 
@@ -404,7 +547,8 @@ class MissionRunner:
         data["steps"] = data.get("steps", 0) + 1
         self.store.save_mission(task_id, mission["repo"],
                                 mission["issue_number"], data,
-                                now=self.clock())
+                                now=self.clock(),
+                                fence=self._fence(task_id))
 
     def _transition(self, task_id: str, target: TaskState,
                     head_sha: str | None = None) -> None:
@@ -413,7 +557,8 @@ class MissionRunner:
                   f"{head_sha or data.get('head_sha') or 'none'}:"
                   f"{data.get('steps', 0)}")
         self.store.transition(task_id, target, run_id=run_id,
-                              head_sha=head_sha)
+                              head_sha=head_sha, now=self.clock(),
+                              fence=self._fence(task_id))
 
     def _blocked(self, task_id, data, reason, next_at=None, notify=False,
                  retryable=False):
@@ -423,10 +568,17 @@ class MissionRunner:
         return self.inspect(task_id)
 
     def step(self, task_id: str) -> dict[str, Any]:
+        with self._mission_lock(task_id) as acquired:
+            if not acquired:
+                return self._lock_blocked(task_id)
+            return self._step_locked(task_id)
+
+    def _step_locked(self, task_id: str) -> dict[str, Any]:
         info = self.inspect(task_id)
         state = TaskState(info["state"])
         data = {k: info.get(k) for k in (
-            "branch", "pr_number", "author_family", "author_channel",
+            "branch", "pr_number", "base_sha", "base_branch",
+            "author_family", "author_channel",
             "reviewer_family", "reviewer_channel", "round", "head_sha",
             "review", "gate_reasons", "blocked_reason",
             "next_available_at", "notify_human", "manual_seconds",
@@ -543,6 +695,15 @@ class MissionRunner:
             # Checkpoint de autor já pago/chamado: retomar só reaplica
             # efeitos externos idempotentes, sem recobrar/rechamar.
             return self._author_effects(task_id, data, pending)
+        mission = self.store.get_mission(task_id)
+        try:
+            issue = self._fetch_issue(mission["issue_number"])
+        except MissionError as exc:
+            return self._blocked(task_id, data, str(exc),
+                                 notify=True, retryable=True)
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         selection = self._acquire(task_id, data, capability="code")
         if isinstance(selection, dict):
             return selection
@@ -553,23 +714,20 @@ class MissionRunner:
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
             return self._no_adapter(task_id, data, selection, channel)
-        mission = self.store.get_mission(task_id)
-        try:
-            issue = self.github.get_issue(
-                self.profile.repository, mission["issue_number"])
-        except Exception:
-            issue = {"number": mission["issue_number"]}
         ctx = {"task_id": task_id, "round": data["round"],
+               "base_sha": data.get("base_sha"),
                "issue_number": mission["issue_number"], "issue": issue,
                "branch": data.get("branch"),
                "review": data.get("review"),
                "evidence": data.get("evidence"),
                "authorize_call": self._authorize_call(selection)}
+        self._assert_fence(task_id)
         try:
             result = adapter.author(ctx)
         except Exception as exc:  # adaptador fora do contrato
             return self._adapter_error(
                 task_id, data, selection, channel, "autor", exc)
+        self._assert_fence(task_id)
         self.gateway.record_outcome(
             channel.channel_id,
             # verify_failed/budget_exceeded são outcomes da missão;
@@ -630,6 +788,9 @@ class MissionRunner:
         return self._author_effects(task_id, data, pending)
 
     def _author_effects(self, task_id, data, pending):
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         repo = self.profile.repository
         issue_number = self.store.get_mission(task_id)["issue_number"]
         self.github.ensure_branch(repo, data["branch"],
@@ -737,6 +898,15 @@ class MissionRunner:
         if not green:
             return self._blocked(
                 task_id, data, f"gate sem CI verde atual: {reason}")
+        mission = self.store.get_mission(task_id)
+        try:
+            issue = self._fetch_issue(mission["issue_number"])
+        except MissionError as exc:
+            return self._blocked(task_id, data, str(exc),
+                                 notify=True, retryable=True)
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         selection = self._acquire(task_id, data, capability="review",
                                   for_review=True)
         if isinstance(selection, dict):
@@ -758,24 +928,21 @@ class MissionRunner:
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
             return self._no_adapter(task_id, data, selection, channel)
-        mission = self.store.get_mission(task_id)
-        try:
-            issue = self.github.get_issue(
-                self.profile.repository, mission["issue_number"])
-        except Exception:
-            issue = {"number": mission["issue_number"]}
         ctx = {"task_id": task_id, "round": data["round"],
+               "base_sha": data.get("base_sha"),
                "head_sha": data["head_sha"], "issue": issue,
                "diff": (data.get("evidence") or {}).get("diff", ""),
                "evidence": data.get("evidence"),
                "author_family": data["author_family"],
                "reviewer_family": channel.family,
                "authorize_call": self._authorize_call(selection)}
+        self._assert_fence(task_id)
         try:
             result = adapter.review(ctx)
         except Exception as exc:  # adaptador fora do contrato
             return self._adapter_error(
                 task_id, data, selection, channel, "revisor", exc)
+        self._assert_fence(task_id)
         # REV-012: checkpoint bruto ANTES de record_outcome e da
         # reconsulta de CI. Interromper depois da chamada paga e
         # retomar reaplica o resultado sem rechamar/recobrar.
@@ -879,6 +1046,9 @@ class MissionRunner:
             return self._blocked(
                 task_id, data,
                 f"review aguardando CI verde atual: {reason}")
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         self._record_review_outcome(task_id, data, raw)
         green, reason = self._ci_status(data)
         if not green:
@@ -936,10 +1106,13 @@ class MissionRunner:
             task_id, mission["repo"], mission["issue_number"], data,
             head_sha=data["head_sha"], gate=gate,
             pr_number=data["pr_number"], round_no=data["round"],
-            now=self.clock())
+            now=self.clock(), fence=self._fence(task_id))
         return self._apply_review_checkpoint(task_id, data, pending)
 
     def _apply_review_checkpoint(self, task_id, data, pending):
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         # REV-005: mesmo com checkpoint, gate só fecha com CI verde
         # reconsultado agora no head exato.
         green, reason = self._ci_status(data)
@@ -1018,7 +1191,8 @@ def _cli_runner(db: Path, profile_path: str, issue_number: int,
             else FakeGitHubClient()
         fake.issues.setdefault((repo, issue_number),
                                {"number": issue_number, "state": "open",
-                                "title": "missão fake"})
+                                "title": "missão fake",
+                                "body": "escopo fake"})
         github = fake
     adapters = {"fake-google": FakeAgentAdapter(),
                 "fake-anthropic": FakeAgentAdapter()}

@@ -358,6 +358,17 @@ class GitHubRealClient:
             raise GitHubError(f"branch {branch}: SHA remoto inválido")
         return sha
 
+    def branch_sha(self, repo: str, branch: str) -> str:
+        """SHA remoto atual da branch (#33: base fixada da missão)."""
+        self._check_repo(repo)
+        if not isinstance(branch, str) or not branch.strip() \
+                or branch.startswith("-") or ".." in branch:
+            raise GitHubError(f"branch inválida: {branch!r}")
+        sha = self._remote_branch_sha(repo, branch)
+        if sha is None:
+            raise GitHubError(f"branch {branch} inexistente no remoto")
+        return sha
+
     def _git(self, *args: str) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(

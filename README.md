@@ -54,7 +54,7 @@ ainda não existe e exige o App porteiro — ver ADR 0002.
 
 O provider gateway (`orchestrator/providers.py`) decide qual canal
 (provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
-a chamada: estado persistido no store (schema v6), seleção por
+a chamada: estado persistido no store (schema v7), seleção por
 capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe
@@ -82,7 +82,7 @@ simulação
 aprovada escala para
 humano com motivo explícito e custo fake marcado à parte no
 `inspect`; `READY_TO_MERGE` exige autor e revisor reais, sempre
-**sem merge** (merge segue exigindo autorização humana). Estado da missão persiste no store (schema v6);
+**sem merge** (merge segue exigindo autorização humana). Estado da missão persiste no store (schema v7);
 checkpoints de autor (antes dos efeitos externos), bruto de
 review (antes de outcome/CI) e de review (atômico com
 gate+rodada) fazem retomar após interrupção sem
@@ -114,8 +114,10 @@ retry-after, 401/403→auth. O agente
 propõe arquivos em JSON; quem impõe permissão é o código das
 ferramentas (allowlist `tools.allowed` do perfil:
 `read_file`/`search_text`/`write_file`/`run_verify`), com deny de
-governança (`AGENTS.md`, `orchestrator.yml`, `.github/workflows/*`,
-`.orchestrator/review.json`) sobre o path canonicalizado e o destino
+governança (`AGENTS.md`, `orchestrator.yml`, `scripts/verify.sh`,
+`pyproject.toml`, `.github/workflows/*`, `.orchestrator/*`,
+`.gitattributes`, `.gitmodules` — #32) sobre o path canonicalizado
+e o destino
 resolvido (symlink de pai não fura), busca sem seguir symlink, path
 só dentro do worktree descartável
 e conteúdo de issue/diff tratado como dado não confiável. Sem shell
@@ -132,7 +134,11 @@ CPU/memória, watchdog do namespace PID inteiro — descendente
 descendente sobrevive ao verify — e quota agregada RÍGIDA de
 armazenamento/inodes: `/work` + `/tmp` subdirs do mesmo tmpfs
 `size=` + `nr_inodes=` via unshare, ENOSPC no kernel sem janela
-de poll, sync-back limitado pela quota);
+de poll, sync-back limitado pela quota e com guard de
+governança: verify que toca governança não sincroniza nada de
+volta); worktree nasce `--no-checkout` da `base_sha` fixada da
+missão, populado e commitado por plumbing git sem hooks/filtros
+(#32/#33);
 sem bubblewrap, `run_verify` recusa
 (fail-closed, sem fallback de processo). CLI supervisionada (GitHub fake, sem
 push): `ai-orchestrator-mission run m1 --gemini --repo-path .`
@@ -160,8 +166,13 @@ merge/aprovação no cliente. O gate da missão aplica sempre
 (`evidence.py`: FIXED/DEFERRED existem, checks no SHA exato,
 `docs_sync` contra os arquivos reais do PR) e CI verde é
 allowlist — só `success`; `neutral`/`skipped`/desconhecido
-bloqueiam (#30/#31). Revisor ainda fake trava o gate: a missão
-escala em vez de fingir aprovação.
+bloqueiam (#30/#31). Integridade pré-missão (#33): issue
+completa ou nada (`get_issue` fail-closed antes de adquirir
+canal), `base_sha` remota fixada na criação e reconferida antes
+de autor/PR/review/gate (base movida bloqueia), lock por missão
+com fencing token monotônico (dois executores não executam;
+escrita obsoleta é recusada). Revisor ainda fake trava o gate: a
+missão escala em vez de fingir aprovação.
 
 ```bash
 ai-orchestrator-mission run m1 --github --repo-path . --issue 16
