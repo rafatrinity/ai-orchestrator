@@ -1,50 +1,28 @@
 {
-  "verdict": "APPROVED",
+  "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 4,
+  "round": 1,
   "docs_sync": "SYNCED",
-  "head_sha": "e26485d22fd2c3290cbe5687682ec7fe3cd20921",
+  "head_sha": "99b0f5fed65a41b62c9716ac4944d71818d9e216",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py _real_adapter_types",
-      "description": "identidade real autodeclarada por atributo: subclasse do fake com execution_identity=real fechava gate",
-      "suggested_fix": "registro confiável no núcleo de implementações concretas reais, tipo exato; atributo não basta; teste subclasse fake",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "b9403e93dd47707d789265649633d6d4b3cc7336"
+      "location": "orchestrator/harness.py governança/sync-back/git",
+      "description": "issue #32 aguardando revisão cruzada rodada 1: deny verify.sh/pyproject/.orchestrator, sync-back valida governança, git plumbing sem hooks/filtros",
+      "suggested_fix": "revisor de família distinta procurar fuga de governança, sync-back e execução de hook/filtro; corrigir blockers no mesmo PR",
+      "disposition": "PENDING"
     },
     {
       "id": "REV-002",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py gate",
-      "description": "evidence opcional (require_evidence opt-in) era bypass com cliente real direto",
-      "suggested_fix": "evidence.py sempre no gate, sem opt-in; sem verificador/diff fail-closed",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
-    },
-    {
-      "id": "REV-003",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/github_client.py + evidence.py check-runs",
-      "description": "rerun novo queued sem timestamps perdia p/ sucesso antigo",
-      "suggested_fix": "ordenação: queued sem stamp com id maior é o mais novo nos dois clientes",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
-    },
-    {
-      "id": "REV-004",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py GeminiAdapter.transport",
-      "description": "transporte injetado simulado em GeminiAdapter real herdava identidade real e fechava gate",
-      "suggested_fix": "produção só factory confiável do núcleo; injetado/trocado=simulado marcado na chamada; construção direta recusada; teste adversarial",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "e26485d22fd2c3290cbe5687682ec7fe3cd20921"
+      "location": "orchestrator/mission.py + store.py integridade",
+      "description": "issue #33 aguardando revisão cruzada rodada 1: get_issue fail-closed, base_sha remota sem copytree, lock/fencing por missão",
+      "suggested_fix": "revisor de família distinta procurar degradação silenciosa, base movida e escrita de executor obsoleto; corrigir blockers no mesmo PR",
+      "disposition": "PENDING"
     }
   ]
 }
