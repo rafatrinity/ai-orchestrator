@@ -872,8 +872,73 @@ class MissionLeaseBaseRaceTest(unittest.TestCase):
         self.assertEqual(len(self.github.comments), 0)
 
     def test_base_moves_during_review_comment_no_transition(self):
-        self.runner.create("bc2", REPO, 16)
+        created = self.runner.create("bc2", REPO, 16)
         result = self.runner.run("bc2", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+        original = self.github.comment_once
+        bodies = []
+
+        def moving_comment(repo, number, marker, body):
+            out = original(repo, number, marker, body)
+            if ":review:" in marker:
+                bodies.append(body)
+                self.github.branch_shas[(repo, "main")] = "e" * 40
+            return out
+
+        self.github.comment_once = moving_comment
+        result = self.runner.resume("bc2")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertIn("apagado", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        # Comentário carregava base/head e foi apagado: nada
+        # obsoleto fica no PR como se valesse p/ a base nova.
+        self.assertIn(f"base_sha: {created['base_sha']}", bodies[0])
+        self.assertIn(f"head_sha: {result['head_sha']}", bodies[0])
+        self.assertFalse(any(
+            ":review:" in marker
+            for (_repo, _number, marker) in self.github.comments))
+
+    def test_base_moves_after_review_comment_hook_deletes(self):
+        self.runner.create("bc4", REPO, 16)
+        result = self.runner.run("bc4", max_steps=5)
+        self.assertEqual(result["state"], "IN_REVIEW")
+
+        def move_after(step):
+            if step == "review_comment":
+                self.github.branch_shas[(REPO, "main")] = "e" * 40
+
+        self.runner.after_external = move_after
+        result = self.runner.resume("bc4")
+        self.assertEqual(result["state"], "IN_REVIEW")
+        self.assertIn("apagado", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        self.assertFalse(any(
+            ":review:" in marker
+            for (_repo, _number, marker) in self.github.comments))
+
+    def test_base_moves_during_author_comment_deletes(self):
+        self.runner.create("bc5", REPO, 16)
+        original = self.github.comment_once
+
+        def moving_comment(repo, number, marker, body):
+            out = original(repo, number, marker, body)
+            if ":author:" in marker:
+                self.assertIn("base_sha: ", body)
+                self.assertIn("head_sha: ", body)
+                self.github.branch_shas[(repo, "main")] = "e" * 40
+            return out
+
+        self.github.comment_once = moving_comment
+        result = self.runner.run("bc5", max_steps=4)
+        self.assertNotEqual(result["state"], "CI_PENDING")
+        self.assertIn("apagado", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        self.assertEqual(len(self.github.comments), 0)
+
+    def test_stale_comment_delete_failure_blocks_notifies(self):
+        self.runner.create("bc6", REPO, 16)
+        result = self.runner.run("bc6", max_steps=5)
         self.assertEqual(result["state"], "IN_REVIEW")
         original = self.github.comment_once
 
@@ -884,9 +949,16 @@ class MissionLeaseBaseRaceTest(unittest.TestCase):
             return out
 
         self.github.comment_once = moving_comment
-        result = self.runner.resume("bc2")
+        self.github.delete_comment = lambda *a: (_ for _ in ()).throw(
+            RuntimeError("delete caiu"))
+        result = self.runner.resume("bc6")
         self.assertEqual(result["state"], "IN_REVIEW")
-        self.assertIn("base main moveu", result["blocked_reason"])
+        self.assertIn("não pôde ser apagado", result["blocked_reason"])
+        self.assertIn("correção manual", result["blocked_reason"])
+        self.assertTrue(result["notify_human"])
+        self.assertTrue(any(
+            ":review:" in marker
+            for (_repo, _number, marker) in self.github.comments))
 
     def test_base_moves_during_ci_check_no_review_comment(self):
         # REV-004 rodada 3: base move DURANTE o _ci_status do

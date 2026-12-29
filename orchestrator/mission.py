@@ -160,6 +160,8 @@ class GitHubClient(Protocol):
                   title: str, body: str) -> dict[str, Any]: ...
     def comment_once(self, repo: str, number: int, marker: str,
                      body: str) -> bool: ...
+    def delete_comment(self, repo: str, number: int,
+                       marker: str) -> bool: ...
     def checks(self, repo: str, head_sha: str) -> dict[str, str]: ...
 
 
@@ -225,6 +227,9 @@ class FakeGitHubClient:
             return False
         self.comments[key] = body
         return True
+
+    def delete_comment(self, repo, number, marker):
+        return self.comments.pop((repo, number, marker), None) is not None
 
     def checks(self, repo, head_sha):
         return dict(self.check_map.get(
@@ -503,6 +508,81 @@ class MissionRunner:
                     f"({recorded[:12]} -> {current[:12]}); diff/CI/"
                     "review velhos não fecham gate — exige rebase+"
                     "reteste ou escalação humana")
+        return None
+
+    def _stale_comment_reason(self, task_id, data, repo, number,
+                              marker, label, moved):
+        """Base moveu com comentário postado: apaga o obsoleto.
+
+        O comentário carrega base/head, mas texto sobre diff velho
+        não fica no PR como se valesse p/ a base nova. Apagar (em
+        vez de editar) libera o marker p/ repostar após decisão
+        humana/rebase; falha ao apagar bloqueia do mesmo jeito,
+        com o motivo explícito p/ correção manual. Quem chama
+        bloqueia com notify_human=True e não transiciona.
+        """
+        self._assert_fence(task_id)
+        delete = getattr(self.github, "delete_comment", None)
+        if not callable(delete):
+            return (f"{moved}; comentário de {label} obsoleto não "
+                    "pôde ser apagado (cliente sem delete_comment); "
+                    "exige correção manual")
+        try:
+            deleted = delete(repo, number, marker)
+        except Exception as exc:
+            return (f"{moved}; comentário de {label} obsoleto não "
+                    f"pôde ser apagado ({type(exc).__name__}); "
+                    "exige correção manual")
+        if deleted:
+            return (f"{moved}; comentário de {label} obsoleto "
+                    "apagado do PR e humano notificado")
+        return (f"{moved}; comentário de {label} obsoleto já não "
+                "estava no PR; humano notificado")
+
+    def _comment_with_base_guard(self, task_id, data, repo, number,
+                                 marker, body, label, *,
+                                 after_step: str | None = None):
+        """comment_once + reconferência da base depois do efeito.
+
+        None = base segue a fixada. Motivo = base moveu durante/
+        depois do comment_once (inclusive exceção ambígua do POST
+        ou hook pós-efeito): comentário obsoleto apagado/corrigido
+        e quem chama bloqueia sem transicionar.
+        """
+        self._assert_fence(task_id)
+        failure = None
+        try:
+            self.github.comment_once(repo, number, marker, body)
+        except Exception as exc:
+            failure = type(exc).__name__
+            moved = self._base_moved_reason(data)
+            if not moved:
+                raise
+            return self._stale_comment_reason(
+                task_id, data, repo, number, marker, label,
+                f"{moved}; comment_once falhou ({failure})")
+        if after_step and self.after_external:
+            self.after_external(after_step)
+        self._assert_fence(task_id)
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._stale_comment_reason(
+                task_id, data, repo, number, marker, label, moved)
+        return None
+
+    def _recheck_comment_base(self, task_id, data, repo, number,
+                              marker, label):
+        """Última reconferência antes de transicionar.
+
+        Fecha a janela entre o guard do comentário e a transição
+        (save/hook no meio): base movida aqui também apaga o
+        comentário obsoleto e bloqueia sem transicionar.
+        """
+        self._assert_fence(task_id)
+        moved = self._base_moved_reason(data)
+        if moved:
+            return self._stale_comment_reason(
+                task_id, data, repo, number, marker, label, moved)
         return None
 
     def create(self, task_id: str, repo: str, issue_number: int, *,
@@ -884,21 +964,26 @@ class MissionRunner:
         moved = self._base_moved_reason(data)
         if moved:
             return self._blocked(task_id, data, moved, notify=True)
-        self._assert_fence(task_id)
-        self.github.comment_once(
-            repo, pr["number"],
-            f"mission:{task_id}:author:{pending['round']}",
+        marker = f"mission:{task_id}:author:{pending['round']}"
+        # Comentário carrega base/head: se a base mover durante/
+        # depois do comment_once, o guard apaga o obsoleto e
+        # bloqueia com notificação, sem transicionar.
+        moved = self._comment_with_base_guard(
+            task_id, data, repo, pr["number"], marker,
             f"Autor {pending['author_family']} rodada "
-            f"{pending['round']}: {pending['summary']}")
-        self._assert_fence(task_id)
-        moved = self._base_moved_reason(data)
+            f"{pending['round']}: {pending['summary']}\n"
+            f"base_sha: {data['base_sha']}\n"
+            f"head_sha: {pending['head_sha']}",
+            "autor", after_step="author_pr")
         if moved:
             return self._blocked(task_id, data, moved, notify=True)
-        if self.after_external:
-            self.after_external("author_pr")
         data.update(pr_number=pr["number"], head_sha=pending["head_sha"],
                     evidence=pending.get("evidence"))
         self._save(task_id, data)
+        moved = self._recheck_comment_base(
+            task_id, data, repo, pr["number"], marker, "autor")
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         self._transition(task_id, TaskState.CI_PENDING,
                          head_sha=pending["head_sha"])
         data["pending_author"] = None
@@ -1228,22 +1313,27 @@ class MissionRunner:
         if moved:
             return self._blocked(task_id, data, moved, notify=True)
         review = pending["review"]
-        self._assert_fence(task_id)
-        self.github.comment_once(
-            self.profile.repository, data["pr_number"],
-            f"mission:{task_id}:review:{pending['round']}",
+        marker = f"mission:{task_id}:review:{pending['round']}"
+        # REV-003/005: comentário carrega base/head; base movida
+        # durante/depois do comment_once apaga o comentário
+        # obsoleto, notifica e não transiciona p/ READY/ACTION —
+        # pending fica p/ retomada após rebase/decisão humana.
+        moved = self._comment_with_base_guard(
+            task_id, data, self.profile.repository,
+            data["pr_number"], marker,
             f"Review rodada {pending['round']}: {review['verdict']} "
             f"({pending['reviewer_family']}); "
-            f"gate allowed={pending['gate_allowed']}")
-        self._assert_fence(task_id)
-        # REV-003: comentário é efeito de rede; base movida
-        # durante ele não transiciona p/ READY/ACTION — pending
-        # fica p/ retomada após rebase/decisão humana.
-        moved = self._base_moved_reason(data)
+            f"gate allowed={pending['gate_allowed']}\n"
+            f"base_sha: {data['base_sha']}\n"
+            f"head_sha: {pending['head_sha']}",
+            "review", after_step="review_comment")
         if moved:
             return self._blocked(task_id, data, moved, notify=True)
-        if self.after_external:
-            self.after_external("review_comment")
+        moved = self._recheck_comment_base(
+            task_id, data, self.profile.repository,
+            data["pr_number"], marker, "review")
+        if moved:
+            return self._blocked(task_id, data, moved, notify=True)
         if pending.get("simulated") and not pending["gate_allowed"] \
                 and review.get("verdict") == "APPROVED":
             # #30: fim honesto da simulação — escala p/ humano em

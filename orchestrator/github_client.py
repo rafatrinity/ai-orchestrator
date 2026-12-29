@@ -21,7 +21,9 @@ Idempotência externa (contrato da espinha, issue #16):
   por lock (thread + arquivo, mesmo host) e duplicatas de corrida
   externa reconciliadas mantendo o comentário mais antigo (extras
   apagados); erro transitório/ambíguo no POST reconsulta o marker
-  antes de repetir.
+  antes de repetir. ``delete_comment`` apaga todo comentário do
+  marker sob o mesmo lock (comentário obsoleto de base movida não
+  fica no PR), reconsultando até o marker sumir ou fail-closed.
 - ``checks``: check-runs paginados no SHA exato, conclusão mais
   recente por nome (rerun manda); rodando vira o status
   (``queued``/``in_progress``), nunca verde presumido. Legacy commit
@@ -665,6 +667,38 @@ class GitHubRealClient:
             raise GitHubError(
                 f"comentar {repo}#{number}: GitHub HTTP {last_status} "
                 f"({self._message(last_payload)})")
+
+    def delete_comment(self, repo: str, number: int,
+                       marker: str) -> bool:
+        """Apaga todo comentário do marker (obsoleto); True se havia.
+
+        Mesmo lock do comment_once: apagar não corre com postar o
+        mesmo marker neste host. Reconsulta após apagar — duplicata
+        de corrida externa que pousa no meio também sai; se o
+        marker insiste além das tentativas, fail-closed.
+        """
+        self._check_repo(repo)
+        self._marker_text(marker)  # valida o marker
+        deleted = False
+        with self._comment_lock(repo, number, marker):
+            for _ in range(self.max_attempts):
+                ids = self._find_marker_ids(repo, number, marker)
+                if not ids:
+                    return deleted
+                for cid in ids:
+                    status, payload = self._request(
+                        "DELETE",
+                        f"/repos/{repo}/issues/comments/{cid}")
+                    if status not in (204, 404):
+                        raise GitHubError(
+                            f"apagar comentário {cid}: GitHub HTTP "
+                            f"{status} ({self._message(payload)})")
+                    deleted = True
+            if self._find_marker_ids(repo, number, marker):
+                raise GitHubError(
+                    f"comentário {marker} persiste após apagar; "
+                    "fail-closed")
+            return deleted
 
     # -- checks ------------------------------------------------------------
 

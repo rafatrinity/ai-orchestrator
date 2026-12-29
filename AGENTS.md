@@ -315,9 +315,15 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     do comentário de review — e contra o `base_sha` capturado
     pelo GitHub no PR (TOCTOU entre conferir a branch e abrir o
     PR/comentar não transiciona nem comenta sobre base movida):
-    base movida bloqueia com notificação
-    (rebase+reteste ou escalação humana, nunca gate sobre diff
-    velho). Lock por missão com fencing token monotônico (store
+    comentário de autor/review carrega `base_sha`/`head_sha` e,
+    se a base mover durante/depois do `comment_once` (inclusive
+    exceção ambígua do POST ou hook pós-efeito, e na reconferência
+    final antes de transicionar), o comentário obsoleto é apagado
+    do PR (`delete_comment` por marker, mesmo lock do
+    `comment_once`; falha ao apagar bloqueia com correção manual
+    explícita) e a missão bloqueia com notificação, sem
+    transicionar (rebase+reteste ou escalação humana, nunca gate
+    sobre diff velho). Lock por missão com fencing token monotônico (store
     schema v7, tombstone sem reset) e heartbeat de renovação
     durante chamada longa/efeito externo: TTL não vence no meio
     p/ outro executor assumir, takeover detectado recusa escrita

@@ -173,8 +173,11 @@ completa ou nada (`get_issue` fail-closed antes de adquirir
 canal), `base_sha` remota fixada na criação, reconferida antes
 e depois de cada efeito externo — inclusive após a reconsulta
 de CI do checkpoint, antes do comentário de review — e contra
-o `base_sha` do PR (base movida no meio bloqueia, sem
-comentário nem transição), lock por missão
+o `base_sha` do PR (base movida no meio bloqueia sem
+transição; comentário de autor/review carrega `base_sha`/
+`head_sha` e, se a base mover durante/depois do
+`comment_once`, o comentário obsoleto é apagado do PR e o
+humano é notificado), lock por missão
 com fencing token monotônico e heartbeat de renovação durante
 chamada longa (dois executores não executam; takeover/escrita
 obsoleta é recusado antes do efeito seguinte). Revisor ainda fake trava o gate: a
