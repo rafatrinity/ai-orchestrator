@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools==68.1.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-orchestrator"
+dynamic = ["version"]
+description = "Núcleo determinístico de orquestração multi-IA para engenharia de software no GitHub"
+readme = "README.md"
+requires-python = ">=3.11"
+# LICENSE GPL-3.0 por decisão de Rafael em 2026-12-29 (issue #20);
+# texto oficial completo em LICENSE. Sem declaração "or later":
+# o identificador preciso é GPL-3.0-only.
+license = {text = "GPL-3.0-only"}
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+]
+dependencies = [
+    "PyYAML==6.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "coverage==7.6.1",
+]
+
+[project.scripts]
+ai-orchestrator-review-gate = "orchestrator.review_gate:main"
+ai-orchestrator-profile = "orchestrator.profile:main"
+
+[project.urls]
+Repository = "https://github.com/rafatrinity/ai-orchestrator"
+
+[tool.setuptools.dynamic]
+version = {attr = "orchestrator.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["orchestrator*"]
+
+[tool.coverage.run]
+source = ["orchestrator"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+# Sem fail_under: cobertura é relatório, não gate (issue #20);
+# gate novo exige decisão explícita.

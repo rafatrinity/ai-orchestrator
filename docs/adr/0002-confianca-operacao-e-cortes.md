@@ -173,6 +173,21 @@ cilios (depois de `escalate_categories` testado), web automático
 (só com mecanismo oficial e decisão nova). Nada some sem decisão:
 cada item retorna pelo seu gatilho ou é cortado de novo em ADR.
 
+### 8. Emenda 2026-12-29 — teto de rodadas de revisão 3 → 5
+
+Decisão de Rafael durante o PR #25: o teto de rodadas de revisão
+por PR sobe de 3 para 5 (`MAX_REVIEW_ROUNDS` no núcleo,
+`process.max_review_rounds` no perfil limitado pelo mesmo teto).
+Motivo registrado: rodadas consumidas por nits e pela entrada
+tardia da decisão de LICENSE estouraram o teto antigo sem impasse
+de arbitragem — o teto existe para forçar escalação quando não há
+convergência, não para bloquear correção convergente. A regra de
+escalação continua: duas rodadas sem convergência escalam para o
+humano com duas opções fechadas e recomendação, e estourar 5
+rodadas também escala em vez de seguir girando. Alternativa
+rejeitada: abrir "novo ciclo" resetando o contador, que enfraqueceria
+a monotonicidade do `round` persistido.
+
 ## Alternatives Considered
 
 - **Tornar `review-gate` required e seguir**: rejeitado — o

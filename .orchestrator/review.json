@@ -2,100 +2,89 @@
   "verdict": "APPROVED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 3,
+  "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "909703b56067858d695bb599ba5d13d368541d6e",
+  "head_sha": "6aa750d3a3fba3e8b44a45954eb9e214123d341c",
   "items": [
     {
       "id": "REV-001",
-      "severity": "BLOCKER",
-      "category": "review",
-      "location": "providers.py _reconcile_locked",
-      "description": "Delta de uso lancado no instante da reconciliacao poluia janela de taxa corrente",
-      "suggested_fix": "Lancar delta no created_at da reserva + teste tardio",
+      "severity": "NIT",
+      "category": "distribution",
+      "location": "tests/test_distribution.py",
+      "description": "Nit original: teste anti pip-install solto no ci.yml era assertNotIn de string exata; outra forma solta passava",
+      "suggested_fix": "Regex sobre todo pip install do ci.yml exigindo alvo local . ou .[dev]",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
     },
     {
       "id": "REV-002",
-      "severity": "IMPROVEMENT",
-      "category": "review",
-      "location": "families.py family_for_model",
-      "description": "Prefixo do ultimo segmento aceitava namespace alheio (spoof de familia)",
-      "suggested_fix": "Validar namespace autor/modelo contra familia + testes",
+      "severity": "NIT",
+      "category": "distribution",
+      "location": "orchestrator/profile.py",
+      "description": "Nit original: prog fixo orchestrator.profile fazia usage do entrypoint mostrar nome errado",
+      "suggested_fix": "Remover prog fixo; usage reflete a invocação (entrypoint ou -m)",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
     },
     {
       "id": "REV-003",
-      "severity": "IMPROVEMENT",
-      "category": "review",
-      "location": "tests/test_nucleo_dividas.py",
-      "description": "Teste de migracao v3 era falso (so mudava versao em banco v4)",
-      "suggested_fix": "Banco v3 real com dados migra preservando conteudo",
+      "severity": "NIT",
+      "category": "distribution",
+      "location": "scripts/test-clean-install.sh",
+      "description": "Nit original: clean-install usava python3 fixo, ignorando o interpretador pinado do CI",
+      "suggested_fix": "PYTHON env no script (padrao python3) e CI passando PYTHON=python do setup-python",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+      "commit_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5"
     },
     {
       "id": "REV-004",
-      "severity": "IMPROVEMENT",
-      "category": "review",
-      "location": "tests/test_nucleo_dividas.py",
-      "description": "Probe sem teste multi-processo",
-      "suggested_fix": "8 processos disputando probe, exatamente um vence",
+      "severity": "NIT",
+      "category": "distribution",
+      "location": "pyproject.toml",
+      "description": "Adjacente: versão duplicada pyproject/__version__ podia divergir",
+      "suggested_fix": "Versão dinâmica de fonte única orchestrator.__version__",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
+      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
     },
     {
       "id": "REV-005",
-      "severity": "IMPROVEMENT",
-      "category": "review",
-      "location": "providers.py _rate_blocked_until",
-      "description": "next_available pelo uso mais antigo prometia liberacao cedo demais; rodada 2: custo sozinho acima do limite tambem prometia liberacao",
-      "suggested_fix": "Instante exato por expiracao acumulada; custo>limite sem next_available_at + testes",
+      "severity": "NIT",
+      "category": "distribution",
+      "location": "scripts/test-clean-install.sh",
+      "description": "Adjacente: clean install não assertava saída do entrypoint nem versão instalada",
+      "suggested_fix": "grep usage + importlib.metadata == __version__",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
     },
     {
       "id": "REV-006",
-      "severity": "IMPROVEMENT",
-      "category": "review",
-      "location": "providers.py acquire / store.py record_gate",
-      "description": "provider_usage crescia sem limite; rodada 2: record_gate lia tarefa fora da transacao de escrita",
-      "suggested_fix": "Podar uso alem da janela RPD; record_gate com BEGIN IMMEDIATE e leitura dentro da transacao + teste",
+      "severity": "NIT",
+      "category": "distribution",
+      "location": "tests/test_distribution.py",
+      "description": "Adjacente: teste de versão não travava fonte única",
+      "suggested_fix": "Assert dynamic version attr e formato semver",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+      "commit_sha": "822e5dfe332f123100dab5dd1a4213548b9c8fe7"
     },
     {
       "id": "REV-007",
       "severity": "IMPROVEMENT",
-      "category": "review",
-      "location": "providers.py _rate_blocked_until",
-      "description": "Consulta de uso sem agrupar created_at iguais",
-      "suggested_fix": "GROUP BY created_at com SUM + teste de grupo",
+      "category": "license",
+      "location": "LICENSE",
+      "description": "LICENSE GPL-3.0 decidida por Rafael em 2026-12-29; texto oficial, pyproject GPL-3.0-only, README/AGENTS/testes sincronizados",
+      "suggested_fix": "Adicionar LICENSE oficial e declarar no pyproject/docs",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+      "commit_sha": "141496f7d1f21aac465c2e276461dc43f7d56940"
     },
     {
       "id": "REV-008",
       "severity": "IMPROVEMENT",
-      "category": "review",
-      "location": "families.py family_for_model",
-      "description": "Modelo host/autor/modelo (groq/openai/gpt-oss) recusado",
-      "suggested_fix": "Aceitar 3 segmentos so com host agregador conhecido + testes de spoof",
+      "category": "process",
+      "location": "orchestrator/review.py",
+      "description": "Teto de rodadas 3->5 por decisão de Rafael 2026-12-29: nits+LICENSE tardia estouraram sem impasse; escalação continua",
+      "suggested_fix": "MAX_REVIEW_ROUNDS=5, perfil limitado pelo teto, ADR 0002 §8, testes round 4/5 ok e 6 rejeita",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
-    },
-    {
-      "id": "REV-009",
-      "severity": "NIT",
-      "category": "review",
-      "location": "store.py budget_reservations/provider_usage",
-      "description": "channel_id sem REFERENCES provider_state(channel_id), ao contrario de provider_leases/provider_events",
-      "suggested_fix": "Adicionar FK via migracao/rebuild de tabela na proxima migracao de schema",
-      "disposition": "DEFERRED_TO_ISSUE",
-      "issue_number": 18,
-      "rationale": "Sem impacto funcional (inserts via gateway com canal registrado, foreign_keys=ON); correcao exige rebuild de tabela, fora do lote barato; residual registrado na #18, que permanece aberta por ele"
+      "commit_sha": "6aa750d3a3fba3e8b44a45954eb9e214123d341c"
     }
   ]
 }

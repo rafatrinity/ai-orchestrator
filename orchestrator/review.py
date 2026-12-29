@@ -29,7 +29,10 @@ SEVERITIES = frozenset({"BLOCKER", "IMPROVEMENT", "EXTRA_TEST", "NIT"})
 DISPOSITIONS = frozenset(
     {"PENDING", "FIXED_IN_PR", "DEFERRED_TO_ISSUE", "REJECTED_WITH_RATIONALE"}
 )
-MAX_REVIEW_ROUNDS = 3
+# Teto decidido por Rafael em 2026-12-29: 3 -> 5. Rodadas de nits e
+# a entrada tardia da LICENSE no PR #25 estouraram o teto antigo sem
+# impasse de arbitragem; escalação por não-convergência continua.
+MAX_REVIEW_ROUNDS = 5
 
 # fullmatch sempre: "$" casaria antes de um "\n" final e deixaria
 # "REV-001\n" passar como id distinto, burlando a deduplicação.

@@ -20,6 +20,8 @@ from typing import Any
 
 import yaml
 
+from .review import MAX_REVIEW_ROUNDS
+
 SCHEMA_VERSION = 1
 # Owner GitHub: alfanumérico/hífen, sem hífen nas pontas (máx. 39).
 # Repo: alfanumérico/./_/- — "." e ".." barrados em _repository.
@@ -236,7 +238,8 @@ def parse_profile(data: object) -> Profile:
         verify_command=_str("verify.command", verify["command"]),
         required_checks=_required_checks(verify["required_checks"]),
         max_review_rounds=_int("process.max_review_rounds",
-                               process["max_review_rounds"], lo=1, hi=3),
+                               process["max_review_rounds"], lo=1,
+                               hi=MAX_REVIEW_ROUNDS),
         docs_sync_gate=_bool("process.docs_sync_gate",
                              process["docs_sync_gate"]),
         default_quota_cooldown_seconds=_positive(
@@ -281,7 +284,9 @@ def load_profile(path: str | Path = "orchestrator.yml") -> Profile:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="orchestrator.profile")
+    # Sem prog fixo: o usage reflete como foi invocado
+    # (entrypoint ai-orchestrator-profile ou python -m ...).
+    parser = argparse.ArgumentParser()
     parser.add_argument("path", nargs="?", default="orchestrator.yml")
     parser.add_argument("--print-required-checks", action="store_true",
                         help="imprime verify.required_checks separados por vírgula")

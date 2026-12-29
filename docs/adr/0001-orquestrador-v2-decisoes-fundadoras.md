@@ -17,7 +17,7 @@ Princípios adotados sem mudança: controle determinístico fora da LLM
 (máquina de estados + SQLite), consenso por arbitragem (nunca média),
 revisão às cegas, review JSON com `REV-XXX` e dispositions
 obrigatórias, fronteira micro-melhoria vs. issue vinculada, teto de
-3 rodadas de revisão, `WAITING_REVIEWER` sem autoaprovação,
+3 rodadas de revisão (teto elevado a 5 em 2026-12-29, ADR 0002 §8), `WAITING_REVIEWER` sem autoaprovação,
 `DEGRADED_AUTH` sem loop em CAPTCHA, mesa redonda periódica e
 telemetria com proposta de routing via PR (nunca auto-alterando
 invariants de segurança).

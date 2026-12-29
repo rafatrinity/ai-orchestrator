@@ -23,6 +23,7 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(p.required_checks, ("verify",))
         self.assertEqual(p.autonomy_current, "human_merge_authorization")
         self.assertEqual(p.escalate_categories, ())
+        self.assertEqual(p.max_review_rounds, 5)
 
     def test_invalid_profiles_fail_closed_naming_field(self):
         cases = []
@@ -36,7 +37,7 @@ class ProfileTest(unittest.TestCase):
         mut(lambda d: d["verify"].update(required_checks=[]))
         mut(lambda d: d["verify"].update(required_checks=["verify", "verify"]))
         mut(lambda d: d["verify"].update(required_checks="verify"))
-        mut(lambda d: d["process"].update(max_review_rounds=4))
+        mut(lambda d: d["process"].update(max_review_rounds=6))
         mut(lambda d: d["process"].update(max_review_rounds=True))
         mut(lambda d: d["process"].update(cross_family_review="optional"))
         mut(lambda d: d["process"].update(family_allowlist=["inventada"]))

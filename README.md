@@ -88,4 +88,36 @@ de estados inclui `ESCALATED`, `WAITING_AUTH` e `CANCELLED`
 ./scripts/verify.sh
 ```
 
-Roda compilação, validação do perfil e a suíte de testes unitários.
+Roda compilação, validação do perfil e a suíte de testes unitários
+(com relatório de cobertura quando o extra `[dev]` está instalado —
+relatório, sem gate).
+
+## Distribuição
+
+Pacote instalável a partir do checkout (versão pinável pelos repos
+participantes; publicação em PyPI está fora de escopo, issue #20):
+
+```bash
+python3 -m pip install .
+ai-orchestrator-review-gate --help
+ai-orchestrator-profile orchestrator.yml
+./scripts/test-clean-install.sh   # venv novo + entrypoints
+# PYTHON=<interpretador> escolhe a base do venv (CI passa o do setup-python)
+```
+
+Dependências e actions do CI são pinadas por versão exata/SHA
+(`pyproject.toml`, `.github/workflows/ci.yml`) — nada de tag móvel
+nem `pip install` solto.
+
+**Licença: GPL-3.0** (decisão de Rafael em 2026-12-29, issue #20).
+O texto oficial completo está em [`LICENSE`](LICENSE) e o
+`pyproject.toml` declara `GPL-3.0-only` — sem declaração
+"or later".
+
+O `.orchestrator/review.json` mergeado na `main` é o veredito do
+último PR, não um passe para o próximo: branch nova herda o arquivo
+aprovado antigo, mas o gate o rejeita (o `head_sha` revisado não é o
+head novo e o diff desde ele toca código). O ciclo correto é a
+branch declarar `CHANGES_REQUESTED` honesto no primeiro commit e só
+gravar `APPROVED` no commit pós-veredito, tocando só esse arquivo
+(contrato no `AGENTS.md`, invariant 8).
