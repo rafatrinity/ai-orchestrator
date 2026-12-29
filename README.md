@@ -142,7 +142,9 @@ criar e reconsultados após 422/resposta perdida/exceção ambígua
 no POST — retry em 429/5xx (`Retry-After` com teto) nunca duplica
 PR/comentário; comentário concorrente é serializado por lock e
 duplicata externa é reconciliada (fica o mais antigo). Exceções
-não encadeiam a causa do transporte (sem vazar credencial).
+não encadeiam a causa do transporte, e mensagem/stderr ecoados
+passam por redação genérica de credencial (Authorization de
+qualquer esquema, header-like, userinfo de URL, query sensível).
 Checks são check-runs reais paginados no SHA exato (conclusão
 mais recente; rodando é status, nunca verde presumido). Sem
 merge/aprovação no cliente: a missão para em `READY_TO_MERGE`.

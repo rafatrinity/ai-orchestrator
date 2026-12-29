@@ -66,13 +66,103 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 _MISSION_BRANCH = re.compile(r"mission/[A-Za-z0-9][A-Za-z0-9._-]*")
 _MARKER = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 _RETRYABLE = frozenset({408, 429, 500, 502, 503, 504})
+# Redação genérica de credencial em mensagem/stderr ecoados: não
+# basta conhecer o formato do token do GitHub. Authorization de
+# qualquer esquema, header-like (nome hifenizado ou sensível),
+# userinfo de URL e parâmetro sensível de query/fragmento/form
+# são redigidos por construção — valor desconhecido não atravessa
+# só porque não casa um prefixo conhecido.
+_SENSITIVE_NAME = (
+    r"(?:[A-Za-z0-9]+[-_])*(?:authorization|auth|cookie|"
+    r"credentials?|passwd|password|pwd|response|secret|session|"
+    r"signature|token|api[-_]?key|access[-_]?key|private[-_]?key)"
+    r"(?:[-_][A-Za-z0-9]+)*"
+    r"|[A-Za-z0-9]*(?:Token|Secret|Password|Cookie|Credential|"
+    r"ApiKey|APIKey|Auth)(?:[A-Z][A-Za-z0-9]*)?")
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?"
+    r"(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+    re.IGNORECASE | re.DOTALL)
+_URL_USERINFO = re.compile(
+    r"(?P<prefix>(?:[A-Za-z][A-Za-z0-9+.-]*:)?//"
+    r"|%3A%2F%2F|%2F%2F)"
+    r"[^\s/'\"<>]+(?:@|%40)",
+    re.IGNORECASE)
+_BARE_USERINFO = re.compile(
+    r"(?<![A-Za-z0-9_.-])[^\s/@:]+:[^\s/@]+@"
+    r"(?=[A-Za-z0-9.-]+(?:[/:]|\s|$))")
+_QUERY_SECRET = re.compile(
+    r"(?P<prefix>(?:[?&#;]|%3F|%26|%23|%3B)"
+    r"(?:[A-Za-z0-9_.-]*[-_.])?"
+    r"(?:" + _SENSITIVE_NAME + r"|key|sig|code)"
+    r"(?:[-_.][A-Za-z0-9_.-]*)?(?:=|%3D))"
+    r"(?:(?!(?:%26|%3B|%23))[^\s&;#'\"<>\\\]}])+",
+    re.IGNORECASE)
+# Authorization/Cookie: valor pode ter espaços (Digest, AWS SigV4,
+# cookie com vários pares) — sem aspas, redige até o fim da linha.
+_AUTH_HEADER = re.compile(
+    r"(?P<prefix>(?<![A-Za-z0-9_-])[\"']?"
+    r"(?:proxy[-_])?(?:authorization|cookie|set[-_]cookie)"
+    r"[\"']?\s*[:=]\s*)"
+    r"(?:(?P<quote>[\"'])(?:\\.|(?!(?P=quote)).)*?(?:(?P=quote)|$)"
+    r"|[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)",
+    re.IGNORECASE)
+# Header-like: nome hifenizado ou sensível com ':' — valor sem
+# aspas vai até o fim da linha (esquema + credencial não vaza a
+# segunda metade); com aspas (JSON/dict), só dentro das aspas.
+_HEADER_LIKE = re.compile(
+    r"(?P<prefix>(?<![A-Za-z0-9_-])[\"']?"
+    r"(?:[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z][A-Za-z0-9]*)+|"
+    + _SENSITIVE_NAME + r")"
+    r"[\"']?\s*:\s*)"
+    r"(?:(?P<quote>[\"'])(?:\\.|(?!(?P=quote)).)*?(?:(?P=quote)|$)"
+    r"|[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)",
+    re.IGNORECASE)
+# Atribuição sensível (form/env/JSON sem aspas): valor é um token
+# até o delimitador — parâmetro vizinho não sensível sobrevive.
+_SENSITIVE_ASSIGN = re.compile(
+    r"(?P<prefix>(?<![A-Za-z0-9_-])[\"']?(?:"
+    + _SENSITIVE_NAME + r")[\"']?\s*=\s*)"
+    r"(?:(?P<quote>[\"'])(?:\\.|(?!(?P=quote)).)*?(?:(?P=quote)|$)"
+    r"|[^\s&;#,\"'<>\\\]}]+)",
+    re.IGNORECASE)
 _SECRET = re.compile(
-    r"(?:hsurr:\S+|Bearer\s+\S+|gh[pousr]_[A-Za-z0-9_]+|"
-    r"github_pat_[A-Za-z0-9_]+)")
+    r"(?:hsurr:\S+|gh[pousr]_[A-Za-z0-9_]+|"
+    r"github_pat_[A-Za-z0-9_]+|"
+    r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)")
+_AUTH_SCHEME = re.compile(
+    r"\b(?P<scheme>Basic|Bearer|Token|NTLM|Negotiate|HOBA|Mutual|"
+    r"VAPID)\s+(?:[\"'][^\"'\s]+[\"']|\S+)"
+    r"|\b(?P<multi>Digest|AWS4-HMAC-SHA256)\s+[^\r\n]*",
+    re.IGNORECASE)
+
+
+_REDACTED = "\x00redacted\x00"
 
 
 def _redact(text: str) -> str:
-    return _SECRET.sub("[redacted]", text)
+    text = text.replace("\x00", "\ufffd")
+    text = _PRIVATE_KEY.sub(_REDACTED, text)
+    text = _URL_USERINFO.sub(r"\g<prefix>" + _REDACTED + "@", text)
+    text = _BARE_USERINFO.sub(_REDACTED + "@", text)
+    text = _QUERY_SECRET.sub(r"\g<prefix>" + _REDACTED, text)
+    text = _AUTH_HEADER.sub(
+        lambda m: m.group("prefix")
+        + (f"{m.group('quote')}{_REDACTED}{m.group('quote')}"
+           if m.group("quote") else _REDACTED), text)
+    text = _HEADER_LIKE.sub(
+        lambda m: m.group("prefix")
+        + (f"{m.group('quote')}{_REDACTED}{m.group('quote')}"
+           if m.group("quote") else _REDACTED), text)
+    text = _SENSITIVE_ASSIGN.sub(
+        lambda m: m.group("prefix")
+        + (f"{m.group('quote')}{_REDACTED}{m.group('quote')}"
+           if m.group("quote") else _REDACTED), text)
+    text = _AUTH_SCHEME.sub(
+        lambda m: f"{m.group('scheme') or m.group('multi')} "
+                  + _REDACTED, text)
+    return _SECRET.sub(_REDACTED, text).replace(
+        _REDACTED, "[redacted]")
 
 # transport(method, path, body) -> (status, payload, headers)
 Transport = Callable[[str, str, dict[str, Any] | None],

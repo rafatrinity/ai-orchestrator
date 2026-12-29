@@ -13,7 +13,8 @@ import unittest
 import urllib.parse
 from pathlib import Path
 
-from orchestrator.github_client import GitHubError, GitHubRealClient
+from orchestrator.github_client import (GitHubError, GitHubRealClient,
+                                        _redact)
 from orchestrator.mission import main
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -366,6 +367,81 @@ class GitHubClientTest(unittest.TestCase):
         rendered = "".join(traceback.format_exception(exc))
         self.assertNotIn(secret, rendered)
         self.assertNotIn("SEGREDO", str(exc))
+
+    def test_redact_generic_credential_shapes(self):
+        # REV-004: redação não pode depender do formato do token
+        # GitHub — Authorization de qualquer esquema, header-like,
+        # userinfo e query/fragmento/form sensíveis somem por
+        # construção; contexto não sensível sobrevive.
+        secret = "SEGREDO123"
+        cases = [
+            f"Authorization: Basic {secret}",
+            f"Authorization: Token {secret}",
+            f"Authorization: CustomScheme {secret} outra-parte",
+            f"Authorization=Basic {secret}",
+            f"Proxy-Authorization: Digest username=u, "
+            f"response={secret}",
+            f"{{'Authorization': 'Bearer {secret}', "
+            f"'Accept': 'application/json'}}",
+            f'{{"authorization": "Token {secret}", "ok": 1}}',
+            f"Authorization: Digest username=u,\n response={secret}",
+            f"fatal: Authentication failed for "
+            f"'https://user:{secret}@github.com/o/r.git/'",
+            f"https://{secret}@github.com/o/r.git",
+            f"ssh://user:{secret}@github.com/o/r.git",
+            f"//user:{secret}@github.com/o/r.git",
+            f"user:{secret}@github.com/o/r.git",
+            f"https://api.github.com/x?access_token={secret}&ok=1",
+            f"https://api.github.com/x?ok=1&api_key={secret}",
+            f"https://x/callback#access_token={secret}&state=ok",
+            f"https://x/?client_secret={secret};ok=1",
+            f"https://x/?x-amz-signature={secret}&ok=1",
+            f"X-Api-Key: {secret}",
+            f"X-Custom-Credential: CustomScheme {secret}",
+            f"X-Custom: {secret}",
+            f"Cookie: session={secret}; other=par",
+            f"Set-Cookie: session={secret}; HttpOnly",
+            f"{{'X-Api-Key': '{secret}', 'Accept': 'x'}}",
+            f'{{"token": "{secret}", "ok": 1}}',
+            f'{{"password": "{secret}", "ok": 1}}',
+            f"client_secret={secret}&grant_type=client_credentials",
+            f"GITHUB_TOKEN={secret}",
+            f"accessToken: {secret}",
+            f"Basic {secret}",
+            f"Digest username=u, response={secret}",
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                redacted = _redact(case)
+                self.assertNotIn(secret, redacted)
+                self.assertIn("[redacted]", redacted)
+        # Vizinho não sensível e texto comum não são apagados.
+        self.assertIn("&ok=1", _redact(
+            f"https://x/?access_token={secret}&ok=1"))
+        self.assertIn("grant_type", _redact(
+            f"client_secret={secret}&grant_type=client_credentials"))
+        self.assertEqual(_redact("Bad credentials"), "Bad credentials")
+        self.assertEqual(_redact("remote: Repository not found."),
+                         "remote: Repository not found.")
+        self.assertEqual(_redact("https://github.com/o/r.git"),
+                         "https://github.com/o/r.git")
+        self.assertEqual(_redact("git@github.com:o/r.git"),
+                         "git@github.com:o/r.git")
+
+    def test_api_message_and_push_stderr_redact_generic_secret(self):
+        secret = "SEGREDO123"
+
+        def transport(method, path, body):
+            return 401, {"message":
+                         f"Authorization: CustomScheme {secret}"}, {}
+
+        client = GitHubRealClient(transport=transport,
+                                  pusher=lambda *a: None,
+                                  sleeper=lambda _: None)
+        with self.assertRaises(GitHubError) as ctx:
+            client.get_issue(REPO, 16)
+        self.assertNotIn(secret, str(ctx.exception))
+        self.assertIn("[redacted]", str(ctx.exception))
 
     def test_checks_latest_rerun_and_running_status(self):
         self.api.check_runs = [
