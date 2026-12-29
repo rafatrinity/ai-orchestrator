@@ -16,7 +16,7 @@ verify:
 
 process:
   cross_family_review: required
-  max_review_rounds: 3
+  max_review_rounds: 5  # teto 3->5, decisão 2026-12-29 (ADR 0002)
   review_items: REV-XXX
   docs_sync_gate: true
   # Allowlist de famílias é constante do núcleo

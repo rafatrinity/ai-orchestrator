@@ -29,7 +29,9 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
    independentes, crítica cruzada, arbitragem contra critérios
    explícitos; alternativas rejeitadas registradas no ADR. Duas
    rodadas sem convergência escalam para o humano com duas opções
-   fechadas e uma recomendação. Teto de 3 rodadas de revisão por PR.
+   fechadas e uma recomendação. Teto de 5 rodadas de revisão por PR (decisão de Rafael em
+   2026-12-29, ADR 0002: nits + LICENSE tardia estouraram 3 sem
+   impasse; escalação por não-convergência continua valendo).
 6. **Revisão às cegas primeiro.** O revisor recebe primeiro issue +
    ADR/contratos + diff + logs reais de CI; a justificativa do autor
    só depois do veredito inicial.

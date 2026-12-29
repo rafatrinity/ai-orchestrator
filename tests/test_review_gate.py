@@ -49,11 +49,11 @@ class ValidateReviewTest(unittest.TestCase):
         self.assertEqual(len(errors), 3)
 
     def test_round_bounds(self):
-        for bad in (0, 4, "1", True, None):
+        for bad in (0, 6, "1", True, None):
             review = valid_review()
             review["round"] = bad
             self.assertTrue(validate_review(review), bad)
-        for good in (1, 3):
+        for good in (1, 4, 5):
             review = valid_review()
             review["round"] = good
             self.assertEqual(validate_review(review), [])

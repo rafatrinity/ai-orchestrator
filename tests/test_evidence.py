@@ -259,7 +259,7 @@ class ReviewRoundStoreTest(unittest.TestCase):
             self.store.record_review_round("o/r", 13, 2, FIXED)
 
     def test_round_cap_and_validation(self):
-        for bad in (0, 4, True, "1"):
+        for bad in (0, 6, True, "1"):
             with self.assertRaises(StoreError, msg=repr(bad)):
                 self.store.record_review_round("o/r", 13, bad, FIXED)
         with self.assertRaises(StoreError):
@@ -268,6 +268,13 @@ class ReviewRoundStoreTest(unittest.TestCase):
             self.store.record_review_round("", 13, 1, FIXED)
         with self.assertRaises(StoreError):
             self.store.record_review_round("o/r", 0, 1, FIXED)
+
+    def test_rounds_4_and_5_within_cap(self):
+        # Teto 3 -> 5 (decisão 2026-12-29): 4 e 5 registram, 6 não.
+        self.store.record_review_round("o/r", 13, 4, FIXED)
+        self.store.record_review_round("o/r", 13, 5, HEAD)
+        with self.assertRaises(StoreError):
+            self.store.record_review_round("o/r", 13, 6, HEAD)
 
     def test_rounds_append_only_and_persist(self):
         self.store.record_review_round("o/r", 13, 1, FIXED)

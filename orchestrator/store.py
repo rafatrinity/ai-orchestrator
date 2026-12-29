@@ -31,7 +31,7 @@ Garantias:
 - **Locks lógicos com expiração.** Lock expirado pode ser tomado;
   lock vigente de outro dono não; só o dono libera.
 - **Rodada de review persistida e monotônica (issue #15).** O teto
-  de 3 rodadas é do motor, não do ``round`` declarado no
+  de 5 rodadas é do motor, não do ``round`` declarado no
   ``review.json``: registrar rodada menor que a já registrada para
   o mesmo repo+PR, ou a mesma rodada com outro SHA, é conflito —
   PR novo da mesma missão não reseta o contador se o motor reusar
