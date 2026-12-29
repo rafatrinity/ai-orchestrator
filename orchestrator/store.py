@@ -1,7 +1,8 @@
 """Store SQLite do motor determinístico.
 
 Estado operacional (tarefas, eventos, runs, locks, registros de gate,
-estado de provedores/leases/orçamentos do gateway — schema v2) vive
+estado de provedores/leases/orçamentos do gateway — schema v2;
+rodadas de review persistidas por PR — schema v3) vive
 fora do repositório versionado: o caminho default é
 ``~/.local/state/ai-orchestrator/state.sqlite3`` (ou a variável de
 ambiente ``ORCHESTRATOR_STATE_DB``); testes passam um caminho tmp.
@@ -28,6 +29,12 @@ Garantias:
   também grava evento `gate_recorded` na mesma transação.
 - **Locks lógicos com expiração.** Lock expirado pode ser tomado;
   lock vigente de outro dono não; só o dono libera.
+- **Rodada de review persistida e monotônica (issue #15).** O teto
+  de 3 rodadas é do motor, não do ``round`` declarado no
+  ``review.json``: registrar rodada menor que a já registrada para
+  o mesmo repo+PR, ou a mesma rodada com outro SHA, é conflito —
+  PR novo da mesma missão não reseta o contador se o motor reusar
+  a identidade (repo+PR) registrada. Registros append-only.
 """
 
 from __future__ import annotations
@@ -42,10 +49,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .review import GateResult
+from .review import MAX_REVIEW_ROUNDS, GateResult
 from .states import InvalidTransition, TaskState, transition as _check_transition
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
@@ -164,6 +171,20 @@ BEGIN SELECT RAISE(ABORT, 'provider_events é append-only'); END;
 CREATE TRIGGER IF NOT EXISTS provider_events_no_delete
 BEFORE DELETE ON provider_events
 BEGIN SELECT RAISE(ABORT, 'provider_events é append-only'); END;
+CREATE TABLE IF NOT EXISTS review_rounds (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL CHECK (pr_number > 0),
+    round INTEGER NOT NULL CHECK (round >= 1),
+    head_sha TEXT NOT NULL,
+    recorded_at REAL NOT NULL,
+    PRIMARY KEY (repo, pr_number, round)
+);
+CREATE TRIGGER IF NOT EXISTS review_rounds_no_update
+BEFORE UPDATE ON review_rounds
+BEGIN SELECT RAISE(ABORT, 'review_rounds é append-only'); END;
+CREATE TRIGGER IF NOT EXISTS review_rounds_no_delete
+BEFORE DELETE ON review_rounds
+BEGIN SELECT RAISE(ABORT, 'review_rounds é append-only'); END;
 CREATE TABLE IF NOT EXISTS task_budgets (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id),
     max_rounds INTEGER NOT NULL CHECK (max_rounds >= 0),
@@ -523,6 +544,68 @@ class Store:
              "head_sha": head_sha},
             _do,
         )
+
+    # -- rodadas de review (issue #15) --------------------------------
+
+    def record_review_round(
+        self, repo: str, pr_number: int, round_no: int, head_sha: str,
+        *, now: float | None = None,
+    ) -> dict[str, Any]:
+        """Registra a rodada vinculada a repo+PR+SHA; monotônica.
+
+        Mesma rodada+SHA de novo é idempotente; rodada menor que a
+        máxima registrada (reset declarado) ou mesma rodada com SHA
+        diferente é conflito. Acima do teto, recusado.
+        """
+        if not isinstance(repo, str) or not repo.strip():
+            raise StoreError("repo obrigatório para registrar rodada")
+        if (not isinstance(pr_number, int) or isinstance(pr_number, bool)
+                or pr_number <= 0):
+            raise StoreError("pr_number deve ser inteiro positivo")
+        if (not isinstance(round_no, int) or isinstance(round_no, bool)
+                or not 1 <= round_no <= MAX_REVIEW_ROUNDS):
+            raise StoreError(
+                f"round deve ser inteiro entre 1 e {MAX_REVIEW_ROUNDS}")
+        head = _require_head(head_sha, allow_none=False)
+        if head_sha != head or not re.fullmatch(r"[0-9a-f]{40}", head):
+            raise StoreError("head_sha da rodada deve ser SHA completo (40 hex)")
+        ts = time.time() if now is None else now
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            rows = self._conn.execute(
+                "SELECT round, head_sha FROM review_rounds"
+                " WHERE repo = ? AND pr_number = ? ORDER BY round",
+                (repo, pr_number),
+            ).fetchall()
+            if rows and round_no < rows[-1]["round"]:
+                raise StoreError(
+                    f"round declarado {round_no} menor que o já "
+                    f"registrado ({rows[-1]['round']}) para "
+                    f"{repo}#{pr_number}; teto não reseta")
+            for row in rows:
+                if row["round"] == round_no and row["head_sha"] == head:
+                    return {"repo": repo, "pr_number": pr_number,
+                            "round": round_no, "head_sha": head,
+                            "recorded": False}
+                if row["round"] == round_no:
+                    raise StoreError(
+                        f"rodada {round_no} do PR {repo}#{pr_number} já "
+                        f"registrada para outro SHA ({row['head_sha']})")
+            self._conn.execute(
+                "INSERT INTO review_rounds (repo, pr_number, round,"
+                " head_sha, recorded_at) VALUES (?, ?, ?, ?, ?)",
+                (repo, pr_number, round_no, head, ts),
+            )
+            return {"repo": repo, "pr_number": pr_number,
+                    "round": round_no, "head_sha": head, "recorded": True}
+
+    def review_rounds(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT repo, pr_number, round, head_sha FROM review_rounds"
+            " WHERE repo = ? AND pr_number = ? ORDER BY round",
+            (repo, pr_number),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     # -- locks --------------------------------------------------------
 
