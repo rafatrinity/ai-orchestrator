@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 3,
+  "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "f57e86e95a8d5a0f18c333bfc3bd9dc393ebf7f5",
+  "head_sha": "141496f7d1f21aac465c2e276461dc43f7d56940",
   "items": [
     {
       "id": "REV-001",
@@ -71,11 +71,10 @@
       "severity": "IMPROVEMENT",
       "category": "license",
       "location": "LICENSE",
-      "description": "LICENSE aguarda decisão de Rafael; nenhuma inventada",
-      "suggested_fix": "Rafael decide; #20 só fecha depois",
-      "disposition": "DEFERRED_TO_ISSUE",
-      "rationale": "Decisão do dono, fora do alcance do PR",
-      "issue_number": 20
+      "description": "LICENSE GPL-3.0 decidida por Rafael em 2026-12-29; texto oficial, pyproject GPL-3.0-only, README/AGENTS/testes sincronizados",
+      "suggested_fix": "Adicionar LICENSE oficial e declarar no pyproject/docs",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "141496f7d1f21aac465c2e276461dc43f7d56940"
     }
   ]
 }
