@@ -18,6 +18,7 @@ def valid_review():
                 "category": "correctness",
                 "location": "orchestrator/states.py:1",
                 "description": "transição indevida",
+                "suggested_fix": "remover a transição do mapa",
                 "disposition": "FIXED_IN_PR",
                 "commit_sha": "abc1234",
             }
@@ -138,6 +139,16 @@ class ValidateReviewTest(unittest.TestCase):
             review["items"][0][field] = bad
             self.assertTrue(validate_review(review), field)
             self.assertFalse(evaluate_gate(review, ci_green=True).allowed)
+
+    def test_suggested_fix_is_required(self):
+        for bad in (None, "", "  ", []):
+            review = valid_review()
+            review["items"][0]["suggested_fix"] = bad
+            errors = validate_review(review)
+            self.assertTrue(any("suggested_fix" in e for e in errors), bad)
+        review = valid_review()
+        del review["items"][0]["suggested_fix"]
+        self.assertTrue(validate_review(review))
 
     def test_unknown_disposition_and_severity(self):
         review = valid_review()

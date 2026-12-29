@@ -57,7 +57,7 @@ def _validate_item(item: Any, index: int, seen_ids: set[str]) -> list[str]:
 
     if not _one_of(item.get("severity"), SEVERITIES):
         errors.append(f"{prefix}.severity: deve ser um de {sorted(SEVERITIES)}")
-    for name in ("category", "location", "description"):
+    for name in ("category", "location", "description", "suggested_fix"):
         if not _nonempty_str(item.get(name)):
             errors.append(f"{prefix}.{name}: obrigatório e não vazio")
 
