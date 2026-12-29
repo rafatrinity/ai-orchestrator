@@ -2,8 +2,39 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 1,
+  "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "b258e0fb1209336affba9632cb66256918851684",
-  "items": []
+  "head_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82",
+  "items": [
+    {
+      "id": "REV-001",
+      "severity": "BLOCKER",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py _surrogate_transport/_request",
+      "description": "exceção encadeava causa com possível token/header",
+      "suggested_fix": "from None em todo o cliente; exceção do transporte/pusher não atravessa (só tipo); segredo redigido em mensagem/stderr",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+    },
+    {
+      "id": "REV-002",
+      "severity": "BLOCKER",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py comment_once",
+      "description": "check-then-post concorrente duplicava comentário",
+      "suggested_fix": "lock thread+arquivo por repo/número/marker serializa check+POST; duplicata externa reconciliada mantendo a mais antiga",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+    },
+    {
+      "id": "REV-003",
+      "severity": "BLOCKER",
+      "category": "github-client",
+      "location": "orchestrator/github_client.py ensure_pr/comment_once",
+      "description": "exceção de transporte no POST (efeito ambíguo) sem reconsulta",
+      "suggested_fix": "reconsultar PR/marker após exceção no POST antes de repetir ou desistir",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "cd67ef7b0d67f9ee82818789dd3105a2735d2e82"
+    }
+  ]
 }
