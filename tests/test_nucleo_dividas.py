@@ -247,7 +247,7 @@ class DividasTest(unittest.TestCase):
             self.store.backup(self.db)
         restored = Store(dest)
         try:
-            self.assertEqual(restored.schema_version, 5)
+            self.assertEqual(restored.schema_version, 6)
             self.assertIsNotNone(restored.get_task("t1"))
             self.assertEqual(restored._conn.execute(
                 "PRAGMA integrity_check").fetchone()[0], "ok")
@@ -408,7 +408,7 @@ class DividasTest(unittest.TestCase):
         self.store = Store(db3)
         self.gateway = ProviderGateway(
             self.store, clock=lambda: self.now)
-        self.assertEqual(self.store.schema_version, 5)
+        self.assertEqual(self.store.schema_version, 6)
         self.assertIsNotNone(self.store.get_task("t1"))
         channel = self.gateway.get_channel("gemini-api")
         self.assertIsNotNone(channel)

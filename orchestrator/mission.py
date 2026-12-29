@@ -9,7 +9,7 @@ Idempotência externa: branch/PR/comentário são ``ensure_*``/
 ``comment_once`` por chave determinística (branch da missão, marker
 do passo); transições usam ``run_id`` determinístico por passo.
 Interromper entre efeito externo e transição e retomar não duplica
-PR nem comentário. Estado da missão persiste no store (schema v5).
+PR nem comentário. Estado da missão persiste no store (schema v6).
 """
 
 from __future__ import annotations

@@ -54,7 +54,7 @@ ainda não existe e exige o App porteiro — ver ADR 0002.
 
 O provider gateway (`orchestrator/providers.py`) decide qual canal
 (provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
-a chamada: estado persistido no store (schema v5), seleção por
+a chamada: estado persistido no store (schema v6), seleção por
 capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe
@@ -75,7 +75,7 @@ da chamada; `head_sha` é sempre SHA completo de 40 hex.
 issue → autor (gateway) → branch/PR idempotentes → CI no head →
 revisor de família distinta → review estruturado → gate, terminando
 em `READY_TO_MERGE` **sem merge** (merge segue exigindo autorização
-humana). Estado da missão persiste no store (schema v5);
+humana). Estado da missão persiste no store (schema v6);
 checkpoints de autor (antes dos efeitos externos), bruto de
 review (antes de outcome/CI) e de review (atômico com
 gate+rodada) fazem retomar após interrupção sem
@@ -100,7 +100,8 @@ ai-orchestrator-mission inspect m1 --fake
 nunca em código/log/env), usage real (`usageMetadata`) reconciliado
 no orçamento — usage ausente/inválido não é zero: a reserva
 autorizada vale. Cada chamada pede autorização ao motor antes de
-sair (`authorize_call`: reserva requests + tokens de pior caso,
+sair (`authorize_call`: a reserva inicial já autoriza a 1ª
+chamada e só o delta acima dela é cobrado; seguintes, integral),
 `maxOutputTokens` imposto; sem teto, não chama), 429→quota com
 retry-after, 401/403→auth. O agente
 propõe arquivos em JSON; quem impõe permissão é o código das
@@ -118,7 +119,9 @@ do perfil no sandbox e corrige com o log; verify que não fica verde
 e entregue ao revisor, separada da revisão cruzada.
 Sandbox: bubblewrap obrigatório (namespaces, rede isolada,
 filesystem somente-leitura exceto worktree/`/tmp`, env limpo sem
-segredos, timeout); sem bubblewrap, `run_verify` recusa
+segredos, timeout, saída em streaming com teto, rlimits de
+CPU/memória e watchdog de processos/RSS/CPU com kill do grupo);
+sem bubblewrap, `run_verify` recusa
 (fail-closed, sem fallback de processo). CLI supervisionada (GitHub ainda fake, sem
 push): `ai-orchestrator-mission run m1 --gemini --repo-path .`
 

@@ -4,7 +4,7 @@ Estado operacional (tarefas, eventos, runs, locks, registros de gate,
 estado de provedores/leases/orçamentos do gateway — schema v2;
 rodadas de review persistidas por PR — schema v3; reservas de
 orçamento/uso por canal — schema v4; missões do walking
-skeleton — schema v5) vive
+skeleton — schema v6) vive
 fora do repositório versionado: o caminho default é
 ``~/.local/state/ai-orchestrator/state.sqlite3`` (ou a variável de
 ambiente ``ORCHESTRATOR_STATE_DB``); testes passam um caminho tmp.
@@ -59,7 +59,7 @@ from .states import (
     transition as _check_transition,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -214,6 +214,8 @@ CREATE TABLE IF NOT EXISTS budget_reservations (
     actual_requests INTEGER CHECK (actual_requests IS NULL OR actual_requests >= 0),
     actual_tokens INTEGER CHECK (actual_tokens IS NULL OR actual_tokens >= 0),
     discrepancy TEXT NOT NULL DEFAULT '{}',
+    authorized_calls INTEGER NOT NULL DEFAULT 0
+        CHECK (authorized_calls >= 0),
     created_at REAL NOT NULL,
     reconciled_at REAL
 );
@@ -357,6 +359,15 @@ class Store:
                         f"ALTER TABLE provider_state ADD COLUMN {col}"
                         f" INTEGER CHECK ({col} IS NULL OR {col} >= 1)"
                     )
+            # v5 -> v6: authorized_calls distingue a reserva inicial
+            # (autorização da 1ª chamada) das chamadas seguintes.
+            rcols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(budget_reservations)")}
+            if rcols and "authorized_calls" not in rcols:
+                conn.execute(
+                    "ALTER TABLE budget_reservations ADD COLUMN"
+                    " authorized_calls INTEGER NOT NULL DEFAULT 0"
+                    " CHECK (authorized_calls >= 0)")
             # DDL é todo IF NOT EXISTS (v1 -> v2 só acrescenta tabelas);
             # a versão gravada avança na mesma transação.
             conn.execute(

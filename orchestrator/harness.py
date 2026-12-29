@@ -26,6 +26,9 @@ from __future__ import annotations
 import json
 import os
 import posixpath
+import resource
+import select
+import signal
 import re
 import shutil
 import subprocess
@@ -97,6 +100,12 @@ class Sandbox:
     repo_path: Path
     profile: Profile
     timeout_seconds: float = 300.0
+    # B2 rodada 2: limites de recurso do verify (não só timeout).
+    cpu_seconds: float = 120.0
+    memory_bytes: int = 2 * 1024**3
+    max_processes: int = 256
+    max_output_bytes: int = 1024 * 1024
+    max_file_bytes: int = 256 * 1024 * 1024
     worktree: Path | None = None
     _tmp: tempfile.TemporaryDirectory | None = None
     mode: str = "unstarted"
@@ -255,8 +264,57 @@ class Sandbox:
         head = self._git(self.worktree, "rev-parse", "HEAD")
         return head.stdout.strip()
 
+    def _apply_rlimits(self) -> None:
+        """Rlimits no filho (herdados pelo bwrap e pelo verify).
+
+        CPU/memória/arquivo por processo; o watchdog do pai cobre
+        o grupo inteiro (fork multiplica processo, não o teto).
+        """
+        cpu = max(1, int(self.cpu_seconds))
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
+        resource.setrlimit(resource.RLIMIT_AS,
+                           (self.memory_bytes, self.memory_bytes))
+        resource.setrlimit(resource.RLIMIT_FSIZE,
+                           (self.max_file_bytes, self.max_file_bytes))
+        # RLIMIT_NPROC não: conta processos do uid real e impediria
+        # o próprio bwrap de criar namespace; teto de processos é
+        # do watchdog do grupo (poll /proc + killpg).
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 1024))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    @staticmethod
+    def _group_stats(pgid: int) -> tuple[int, int, float]:
+        """(processos, RSS bytes, CPU s) do grupo via /proc."""
+        procs = rss = 0
+        cpu_ticks = 0
+        page = os.sysconf("SC_PAGE_SIZE")
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/stat", "rb") as fh:
+                    stat = fh.read().rsplit(b")", 1)[1].split()
+                # stat[0]=state [1]=ppid [2]=pgrp; utime/stime são
+                # campos 14/15 (índices 11/12 após o comm).
+                if int(stat[2]) != pgid:
+                    continue
+                procs += 1
+                cpu_ticks += int(stat[11]) + int(stat[12])
+                with open(f"/proc/{entry}/statm") as fh:
+                    rss += int(fh.read().split()[1]) * page
+            except (OSError, ValueError, IndexError):
+                continue
+        return procs, rss, cpu_ticks / os.sysconf("SC_CLK_TCK")
+
     def run_verify(self) -> dict[str, Any]:
-        """Só o comando do perfil, sob bubblewrap ou nada (REV-002)."""
+        """Só o comando do perfil, sob bubblewrap ou nada (REV-002).
+
+        B2: saída em streaming com teto (nunca capture_output sem
+        limite na memória do pai), rlimits de CPU/memória/
+        processos/arquivo e watchdog do grupo de processos —
+        fork/output/memory bomb morre por kill do grupo inteiro,
+        no timeout ou ao estourar qualquer teto.
+        """
         self._check_tool("run_verify")
         assert self.worktree is not None
         if self.mode != "bubblewrap" or not shutil.which("bwrap"):
@@ -277,21 +335,89 @@ class Sandbox:
                 "--setenv", "HOME", "/tmp",
                 "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
                 "/bin/bash", "-lc", command]
+        proc = subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env={"PATH": "/usr/bin:/bin"}, start_new_session=True,
+            preexec_fn=self._apply_rlimits)
+        pgid = proc.pid
+        tail = bytearray()
+        total = 0
+        reason: str | None = None
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        deadline = started + self.timeout_seconds
         try:
-            proc = subprocess.run(
-                argv, capture_output=True, text=True,
-                env={"PATH": "/usr/bin:/bin"},
-                timeout=self.timeout_seconds)
-            exit_code, out = proc.returncode, proc.stdout + proc.stderr
-        except subprocess.TimeoutExpired as exc:
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    reason = f"TIMEOUT após {self.timeout_seconds}s"
+                    break
+                ready, _, _ = select.select([fd], [], [], 0.02)
+                if ready:
+                    chunk = os.read(fd, 65536)
+                    if chunk:
+                        total += len(chunk)
+                        tail += chunk
+                        if len(tail) > MAX_OUTPUT_CHARS:
+                            del tail[:-MAX_OUTPUT_CHARS]
+                        if total > self.max_output_bytes:
+                            reason = (f"OUTPUT_LIMIT {total} > "
+                                      f"{self.max_output_bytes} bytes")
+                            break
+                        continue
+                    if proc.poll() is not None:
+                        break
+                elif proc.poll() is not None:
+                    # Drena o resto sem bloquear.
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    tail += chunk
+                    if len(tail) > MAX_OUTPUT_CHARS:
+                        del tail[:-MAX_OUTPUT_CHARS]
+                    continue
+                procs, rss, cpu = self._group_stats(pgid)
+                if procs > self.max_processes:
+                    reason = (f"PROCESS_LIMIT {procs} > "
+                              f"{self.max_processes}")
+                    break
+                if rss > self.memory_bytes:
+                    reason = f"MEMORY_LIMIT {rss} > {self.memory_bytes}"
+                    break
+                if cpu > self.cpu_seconds:
+                    reason = f"CPU_LIMIT {cpu:.1f}s > {self.cpu_seconds}s"
+                    break
+        finally:
+            if reason is not None or proc.poll() is None:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            try:
+                exit_code = proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                exit_code = proc.wait()
+            proc.stdout.close()
+        out = tail.decode(errors="replace")
+        if reason is None and exit_code in (-signal.SIGXCPU,
+                                            128 + signal.SIGXCPU):
+            reason = f"CPU_LIMIT {self.cpu_seconds}s (RLIMIT_CPU)"
+        if reason is not None:
             exit_code = 124
-            out = ((exc.stdout or b"").decode(errors="replace")
-                   if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
-            out += f"\nTIMEOUT após {self.timeout_seconds}s"
+            out += f"\n{reason} (grupo morto)"
         return {"exit_code": exit_code, "sandbox_mode": self.mode,
                 "network": "isolated",
                 "env": "clean (sem segredos)",
                 "duration_seconds": round(time.monotonic() - started, 3),
+                "output_bytes": total,
+                "limit_exceeded": reason,
+                "limits": {"cpu_seconds": self.cpu_seconds,
+                           "memory_bytes": self.memory_bytes,
+                           "max_processes": self.max_processes,
+                           "max_output_bytes": self.max_output_bytes},
                 "log_tail": out[-MAX_OUTPUT_CHARS:]}
 
 

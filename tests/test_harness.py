@@ -283,15 +283,22 @@ class ReviewRound2Test(unittest.TestCase):
                            max_tokens=10000)
         sel = gateway.acquire("code", task_id="t1", cost_requests=1,
                               cost_tokens=1000)
-        gateway.authorize_call(sel.lease_id, cost_requests=1,
-                               cost_tokens=5000)
+        # B1: 1ª chamada já autorizada pela reserva inicial; só o
+        # delta de tokens (5000-1000) é cobrado.
+        first = gateway.authorize_call(sel.lease_id, cost_requests=1,
+                                       cost_tokens=5000)
+        self.assertTrue(first["first_call"])
         budget = gateway.get_budget("t1")
         self.assertEqual((budget.used_requests, budget.used_tokens),
-                         (2, 6000))
+                         (1, 5000))
+        # 2ª chamada cobra integral e estoura max_requests=2? Não:
+        # 1+1=2 cabe; a 3ª é negada sem consumir.
+        gateway.authorize_call(sel.lease_id, cost_requests=1,
+                               cost_tokens=1000)
+        self.assertEqual(gateway.get_budget("t1").used_requests, 2)
         with self.assertRaises(Exception):
             gateway.authorize_call(sel.lease_id, cost_requests=1,
                                    cost_tokens=1)
-        # Nada consumido na negação.
         self.assertEqual(gateway.get_budget("t1").used_requests, 2)
         store.close()
 
@@ -351,3 +358,95 @@ class ReviewRound2Test(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Round3BlockersTest(unittest.TestCase):
+    """B1 dupla reserva + B2 limites do sandbox (rodada 2)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = make_repo(Path(self.tmp.name))
+        self.profile = load_profile(ROOT / "orchestrator.yml")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_b1_budget_one_request_first_call_authorized(self):
+        store = Store(Path(self.tmp.name) / "s.sqlite3")
+        gateway = ProviderGateway.from_profile(store, self.profile)
+        gateway.register_channel(
+            "gemini-api", provider="gemini", model="gemini-4-hydrogen",
+            channel="api", family="google", capabilities=["code"])
+        store.create_task("t1", run_id="t1:create",
+                          repo=self.profile.repository)
+        gateway.set_budget("t1", max_rounds=5, max_requests=1,
+                           max_tokens=20000)
+        sel = gateway.acquire("code", task_id="t1", cost_requests=1,
+                              cost_tokens=1000)
+        # Pior caso da 1ª chamada acima da estimativa inicial:
+        # aumento atômico só do delta, requests continua 1.
+        auth = gateway.authorize_call(sel.lease_id, cost_requests=1,
+                                      cost_tokens=9000)
+        self.assertEqual(auth["delta"]["requests"], 0)
+        budget = gateway.get_budget("t1")
+        self.assertEqual((budget.used_requests, budget.used_tokens),
+                         (1, 9000))
+        with self.assertRaises(Exception):
+            gateway.authorize_call(sel.lease_id, cost_requests=1,
+                                   cost_tokens=1)
+        store.close()
+
+    def _box_with_verify(self, script, **limits):
+        box = Sandbox(self.repo, self.profile, **limits)
+        box.__enter__()
+        (box.worktree / "scripts" / "verify.sh").write_text(script)
+        (box.worktree / "scripts" / "verify.sh").chmod(0o755)
+        return box
+
+    def test_b2_output_flood_killed_at_cap_streaming(self):
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\nyes flood | head -c 50000000\n",
+            timeout_seconds=20, max_output_bytes=100_000)
+        try:
+            result = box.run_verify()
+        finally:
+            box.__exit__()
+        self.assertEqual(result["exit_code"], 124)
+        self.assertIn("OUTPUT_LIMIT", result["limit_exceeded"])
+        self.assertLessEqual(len(result["log_tail"]), 65_536 + 200)
+        self.assertLess(result["duration_seconds"], 10)
+
+    def test_b2_fork_bomb_killed_by_process_limit(self):
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\npython3 -c \""
+            "import os,time\n"
+            "[os.fork() or time.sleep(30) for _ in range(200)]\n"
+            "time.sleep(30)\"\n",
+            timeout_seconds=20, max_processes=32)
+        try:
+            result = box.run_verify()
+        finally:
+            box.__exit__()
+        self.assertEqual(result["exit_code"], 124, result)
+        self.assertIn("PROCESS_LIMIT", result["limit_exceeded"])
+        self.assertLess(result["duration_seconds"], 10)
+
+    def test_b2_memory_and_cpu_limits(self):
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\npython3 -c \""
+            "x=bytearray(2*1024**3); x[::4096]=b'1'*len(x[::4096])\"\n",
+            timeout_seconds=20, memory_bytes=256 * 1024**2)
+        try:
+            result = box.run_verify()
+        finally:
+            box.__exit__()
+        self.assertNotEqual(result["exit_code"], 0, result)
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\npython3 -c 'while True: pass'\n",
+            timeout_seconds=20, cpu_seconds=1)
+        try:
+            result = box.run_verify()
+        finally:
+            box.__exit__()
+        self.assertEqual(result["exit_code"], 124, result)
+        self.assertLess(result["duration_seconds"], 10)

@@ -173,7 +173,10 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     mapeados) com auto-verificação de 1–2 rodadas registrada
     separadamente da revisão cruzada. Nenhuma chamada de API sai
     sem autorização do motor por chamada (`authorize_call` no
-    gateway: reserva atômica requests+tokens de pior caso,
+    gateway: a reserva inicial do `acquire` já autoriza a 1ª
+    chamada — primeira autorização só cobra atomicamente o delta
+    acima do pior caso reservado, seguintes cobram integral;
+    orçamento de 1 request chama uma vez), reserva atômica de pior caso,
     `maxOutputTokens` imposto, teto de requests por papel; sem
     autorização/teto, não chama). Verify que não fica verde é
     outcome distinto `verify_failed` (sem PR/review), com
@@ -186,8 +189,12 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     destino resolvido (segmento `..`/`.`/barra dupla e symlink de
     pai não furam), busca sem seguir symlink, path só no worktree
     descartável, sem shell livre/push/merge. `run_verify` roda só
-    o comando do perfil, env limpo sem segredos, timeout e teto
-    de saída, sempre sob bubblewrap (rede isolada, FS
+    o comando do perfil, env limpo sem segredos, timeout, saída
+    em streaming com teto de bytes (kill do grupo ao estourar),
+    rlimits de CPU/memória/arquivo e watchdog do grupo de
+    processos (processos/RSS/CPU via /proc, killpg no teto ou
+    timeout — fork/output/memory bomb não roda solto), sempre
+    sob bubblewrap (rede isolada, FS
     somente-leitura exceto worktree/`/tmp`); sem bubblewrap,
     recusa fail-closed — sem fallback de processo. Famílias/rodada/head do review vêm do motor,
     nunca do modelo. CLI `--gemini` é supervisionada: GitHub segue

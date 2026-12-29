@@ -829,7 +829,7 @@ class ProviderGateway:
         self, lease_id: str, *, cost_requests: int = 1,
         cost_tokens: int = 0, now: float | None = None,
     ) -> dict[str, Any]:
-        """Autoriza/reserva UMA chamada adicional sob uma lease viva.
+        """Autoriza UMA chamada sob uma lease viva.
 
         REV-003 PR #27: adaptador multi-chamada (auto-verificação)
         não pode gastar além da reserva inicial do acquire. Cada
@@ -866,27 +866,44 @@ class ProviderGateway:
                 raise GatewayError(
                     f"lease {lease_id!r} já reconciliada; chamada nova"
                     " exige acquire novo")
+            # B1 rodada 2: a reserva inicial do acquire JÁ é a
+            # autorização da primeira chamada (1 request + tokens
+            # estimados). Cobrar a 1ª chamada de novo duplicava a
+            # reserva e orçamento de 1 request nunca chamava.
+            # Primeira autorização só cobra o delta acima do pior
+            # caso já reservado; seguintes cobram integral.
+            first = int(reservation["authorized_calls"]) == 0
+            delta = {
+                "rounds": 0,
+                "requests": 0 if first else costs["requests"],
+                "tokens": (max(0, costs["tokens"]
+                               - int(reservation["reserved_tokens"]))
+                           if first else costs["tokens"]),
+            }
             row = self._require_row(lease["channel_id"])
             blocked = self._rate_blocked_until(
-                row, ts, costs["requests"], costs["tokens"])
+                row, ts, delta["requests"], delta["tokens"])
             if blocked is not None:
                 raise GatewayError(
                     "rate-limit do canal bloqueia a chamada"
                     f" (libera em {blocked})")
             budget = self._consume_budget_locked(
-                reservation["task_id"], costs, ts)
+                reservation["task_id"], delta, ts)
             self._conn.execute(
                 "UPDATE budget_reservations SET"
                 " reserved_requests = reserved_requests + ?,"
-                " reserved_tokens = reserved_tokens + ?"
+                " reserved_tokens = reserved_tokens + ?,"
+                " authorized_calls = authorized_calls + 1"
                 " WHERE lease_id = ?",
-                (costs["requests"], costs["tokens"], lease_id))
+                (delta["requests"], delta["tokens"], lease_id))
             self._record_usage_locked(
-                lease["channel_id"], costs["requests"],
-                costs["tokens"], ts)
+                lease["channel_id"], delta["requests"],
+                delta["tokens"], ts)
             self._event(lease["channel_id"], "call_authorized", ts,
-                        {"lease_id": lease_id, "costs": dict(costs)})
+                        {"lease_id": lease_id, "costs": dict(costs),
+                         "delta": dict(delta), "first_call": first})
             return {"lease_id": lease_id, "costs": dict(costs),
+                    "delta": dict(delta), "first_call": first,
                     "remaining": budget.remaining}
 
     # -- circuit breaker ----------------------------------------------
