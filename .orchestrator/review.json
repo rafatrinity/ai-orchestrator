@@ -1,10 +1,10 @@
 {
-  "verdict": "CHANGES_REQUESTED",
+  "verdict": "APPROVED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 3,
+  "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "b9403e93dd47707d789265649633d6d4b3cc7336",
+  "head_sha": "e26485d22fd2c3290cbe5687682ec7fe3cd20921",
   "items": [
     {
       "id": "REV-001",
@@ -35,6 +35,16 @@
       "suggested_fix": "ordenação: queued sem stamp com id maior é o mais novo nos dois clientes",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
+    },
+    {
+      "id": "REV-004",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/harness.py GeminiAdapter.transport",
+      "description": "transporte injetado simulado em GeminiAdapter real herdava identidade real e fechava gate",
+      "suggested_fix": "produção só factory confiável do núcleo; injetado/trocado=simulado marcado na chamada; construção direta recusada; teste adversarial",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "e26485d22fd2c3290cbe5687682ec7fe3cd20921"
     }
   ]
 }
