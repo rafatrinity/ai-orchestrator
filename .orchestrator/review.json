@@ -2,36 +2,39 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 1,
+  "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "eab06d0d58f7ef6ad26bdc148b9dd1986f8276d2",
+  "head_sha": "963329fd702d5d2bd6d498c417792e314bfd389b",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py _process_review_raw/_apply_review_checkpoint",
-      "description": "revisor/autor fake com APPROVED fechava gate e chegava a READY_TO_MERGE com review fabricado; custo fake indistinguível do real",
-      "suggested_fix": "canal fake pela identidade registrada no gateway nunca fecha gate (escala p/ humano); custo fake separado no inspect (fake_*, simulated)",
-      "disposition": "PENDING"
+      "location": "orchestrator/mission.py _is_simulated_execution",
+      "description": "fake sob identidade real fechava gate (detecção só por nome do canal)",
+      "suggested_fix": "identidade de execução do adaptador: Fake=simulated, desconhecido=simulated, só adaptador real declara real",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
     },
     {
       "id": "REV-002",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py gate + orchestrator/github_client.py evidência",
-      "description": "mission.py fechava gate sem evidence.py: FIXED/DEFERRED/docs_sync não conferidos contra existência/diff real",
-      "suggested_fix": "missão --github aplica evidence_reasons+docs_sync_reasons via cliente real (surrogate); sem verificador/diff bloqueia fail-closed",
-      "disposition": "PENDING"
+      "location": "orchestrator/mission.py gate",
+      "description": "evidence opcional (require_evidence opt-in) era bypass com cliente real direto",
+      "suggested_fix": "evidence.py sempre no gate, sem opt-in; sem verificador/diff fail-closed",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
     },
     {
       "id": "REV-003",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py _ci_status",
-      "description": "CI por blocklist: neutral/skipped/action_required/stale/startup_failure contavam como verde",
-      "suggested_fix": "allowlist: verde só success; pendente só status de execução conhecido; resto bloqueia",
-      "disposition": "PENDING"
+      "location": "orchestrator/github_client.py + evidence.py check-runs",
+      "description": "rerun novo queued sem timestamps perdia p/ sucesso antigo",
+      "suggested_fix": "ordenação: queued sem stamp com id maior é o mais novo nos dois clientes",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "963329fd702d5d2bd6d498c417792e314bfd389b"
     }
   ]
 }
