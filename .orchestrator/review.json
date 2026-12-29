@@ -1,5 +1,5 @@
 {
-  "verdict": "CHANGES_REQUESTED",
+  "verdict": "APPROVED",
   "author_family": "anthropic",
   "reviewer_family": "google",
   "round": 3,
@@ -85,6 +85,17 @@
       "suggested_fix": "Aceitar 3 segmentos so com host agregador conhecido + testes de spoof",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+    },
+    {
+      "id": "REV-009",
+      "severity": "NIT",
+      "category": "review",
+      "location": "store.py budget_reservations/provider_usage",
+      "description": "channel_id sem REFERENCES provider_state(channel_id), ao contrario de provider_leases/provider_events",
+      "suggested_fix": "Adicionar FK via migracao/rebuild de tabela na proxima migracao de schema",
+      "disposition": "DEFERRED_TO_ISSUE",
+      "issue_number": 18,
+      "rationale": "Sem impacto funcional (inserts via gateway com canal registrado, foreign_keys=ON); correcao exige rebuild de tabela, fora do lote barato; residual registrado na #18, que permanece aberta por ele"
     }
   ]
 }
