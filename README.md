@@ -102,6 +102,7 @@ python3 -m pip install .
 ai-orchestrator-review-gate --help
 ai-orchestrator-profile orchestrator.yml
 ./scripts/test-clean-install.sh   # venv novo + entrypoints
+# PYTHON=<interpretador> escolhe a base do venv (CI passa o do setup-python)
 ```
 
 Dependências e actions do CI são pinadas por versão exata/SHA

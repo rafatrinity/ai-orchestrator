@@ -281,7 +281,9 @@ def load_profile(path: str | Path = "orchestrator.yml") -> Profile:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="orchestrator.profile")
+    # Sem prog fixo: o usage reflete como foi invocado
+    # (entrypoint ai-orchestrator-profile ou python -m ...).
+    parser = argparse.ArgumentParser()
     parser.add_argument("path", nargs="?", default="orchestrator.yml")
     parser.add_argument("--print-required-checks", action="store_true",
                         help="imprime verify.required_checks separados por vírgula")

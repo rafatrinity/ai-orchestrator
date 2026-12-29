@@ -21,6 +21,10 @@ jobs:
       - name: Verify
         run: ./scripts/verify.sh
       - name: Clean install (venv novo, entrypoints)
+        env:
+          # Interpretador do setup-python, não um python3 qualquer
+          # do runner: o venv limpo nasce da versão pinada do CI.
+          PYTHON: python
         run: ./scripts/test-clean-install.sh
 
   review-gate:

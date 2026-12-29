@@ -7,11 +7,16 @@ móvel nem ``pip install`` solto. A instalação limpa de verdade é
 ``scripts/test-clean-install.sh`` (venv novo), rodado no CI.
 """
 
+import io
 import re
+import shlex
+import sys
 import tomllib
 import unittest
+from contextlib import redirect_stdout
 from importlib import import_module
 from pathlib import Path
+from unittest import mock
 
 import orchestrator
 
@@ -69,9 +74,41 @@ class DistributionTest(unittest.TestCase):
         self.assertTrue(uses)
         for use in uses:
             self.assertRegex(use, r"^[^@]+@[0-9a-f]{40}$", use)
-        self.assertNotIn("pip install --disable-pip-version-check pyyaml",
-                         ci)
+        # Todo `pip install` do CI, por regex, só instala o pacote
+        # local (`.`/`.[dev]`, deps pinadas no pyproject) — nenhum
+        # nome de pacote solto, com ou sem flag/quotes no meio.
+        installs = re.findall(r"pip\s+install\s+([^\n]+)", ci)
+        self.assertGreaterEqual(len(installs), 2)
+        for args in installs:
+            targets = [tok for tok in shlex.split(args)
+                       if not tok.startswith("-")]
+            self.assertEqual(len(targets), 1, args)
+            self.assertIn(targets[0], {".", ".[dev]"}, args)
         self.assertIn("test-clean-install.sh", ci)
+
+    def test_profile_usage_reflects_invocation_not_fixed_prog(self):
+        # Sem prog= fixo: via entrypoint o usage mostra o nome do
+        # entrypoint, não "orchestrator.profile".
+        from orchestrator.profile import main
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["ai-orchestrator-profile"]), \
+                redirect_stdout(out), \
+                self.assertRaises(SystemExit) as ctx:
+            main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn("usage: ai-orchestrator-profile", out.getvalue())
+
+    def test_clean_install_honors_python_env_and_ci_passes_it(self):
+        script = (ROOT / "scripts/test-clean-install.sh").read_text(
+            encoding="utf-8")
+        self.assertIn('PYTHON="${PYTHON:-python3}"', script)
+        self.assertIn('"$PYTHON" -m venv', script)
+        self.assertNotRegex(script, r"(?m)^python3 -m venv")
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(
+            encoding="utf-8")
+        self.assertRegex(
+            ci, r"Clean install[^\n]*\n\s+env:\n(?:\s+#.*\n)*"
+                r"\s+PYTHON: python\n\s+run: \./scripts/test-clean-install\.sh")
 
     def test_coverage_is_report_not_gate(self):
         report = _pyproject()["tool"]["coverage"]["report"]
