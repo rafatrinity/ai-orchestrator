@@ -28,12 +28,12 @@ class StoreTest(unittest.TestCase):
                                   head_sha=head)
 
     def test_migration_idempotent_and_reopen(self):
-        self.assertEqual(self.store.schema_version, 1)
+        self.assertEqual(self.store.schema_version, 2)
         self.store.migrate()
         self.store.migrate()
         self.store.close()
         self.store = Store(self.db)
-        self.assertEqual(self.store.schema_version, 1)
+        self.assertEqual(self.store.schema_version, 2)
 
     def test_future_schema_refused(self):
         conn = sqlite3.connect(self.db)
@@ -48,11 +48,34 @@ class StoreTest(unittest.TestCase):
         # tearDown fecha de novo; reabre um store válido para isso.
         conn = sqlite3.connect(self.db)
         conn.execute(
-            "UPDATE schema_meta SET value = '1' WHERE key = 'schema_version'"
+            "UPDATE schema_meta SET value = '2' WHERE key = 'schema_version'"
         )
         conn.commit()
         conn.close()
         self.store = Store(self.db)
+
+    def test_nonpositive_schema_refused(self):
+        for value in ("0", "-1"):
+            with self.subTest(value=value):
+                conn = sqlite3.connect(self.db)
+                conn.execute(
+                    "UPDATE schema_meta SET value = ?"
+                    " WHERE key = 'schema_version'",
+                    (value,),
+                )
+                conn.commit()
+                conn.close()
+                with self.assertRaises(StoreError):
+                    self.store.migrate()
+                conn = sqlite3.connect(self.db)
+                conn.execute(
+                    "UPDATE schema_meta SET value = '2'"
+                    " WHERE key = 'schema_version'"
+                )
+                conn.commit()
+                conn.close()
+        self.store.migrate()
+        self.assertEqual(self.store.schema_version, 2)
 
     def test_create_and_transition_happy_path_events(self):
         self._task_in_review()
