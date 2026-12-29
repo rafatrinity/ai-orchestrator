@@ -27,7 +27,8 @@ MAX_REVIEW_ROUNDS = 3
 
 # fullmatch sempre: "$" casaria antes de um "\n" final e deixaria
 # "REV-001\n" passar como id distinto, burlando a deduplicação.
-_ITEM_ID = re.compile(r"REV-\d{3}")
+# [0-9] e não \d: \d casa dígitos Unicode (ex.: "REV-٠١٢").
+_ITEM_ID = re.compile(r"REV-[0-9]{3}")
 _COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
@@ -91,6 +92,19 @@ def _validate_item(item: Any, index: int, seen_ids: set[str]) -> list[str]:
             errors.append(
                 f"{prefix}.rationale: REJECTED_WITH_RATIONALE exige justificativa"
             )
+        # Tipo validado sempre que a chave está presente e não-None,
+        # mesmo se o outro campo já satisfizer: campo malformado não
+        # passa despercebido atrás de um campo válido.
+        if "reviewer_agreed" in item and item["reviewer_agreed"] is not None:
+            if not isinstance(item["reviewer_agreed"], bool):
+                errors.append(
+                    f"{prefix}.reviewer_agreed: deve ser booleano"
+                )
+        if "arbitration_ref" in item and item["arbitration_ref"] is not None:
+            if not _nonempty_str(item["arbitration_ref"]):
+                errors.append(
+                    f"{prefix}.arbitration_ref: deve ser string não vazia"
+                )
         # Justificativa sozinha é o autor se absolvendo: exige a
         # concordância do revisor ou a arbitragem registrada.
         if item.get("reviewer_agreed") is not True and not _nonempty_str(

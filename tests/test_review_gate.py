@@ -65,6 +65,56 @@ class ValidateReviewTest(unittest.TestCase):
         review["items"].append(copy.deepcopy(review["items"][0]))
         self.assertTrue(any("duplicado" in e for e in validate_review(review)))
 
+    def test_item_id_rejects_unicode_digits(self):
+        # \d casaria dígitos Unicode; o padrão exige [0-9] ASCII.
+        for bad in ("REV-٠١٢", "REV-01٢", "REV-００１"):
+            review = valid_review()
+            review["items"][0]["id"] = bad
+            errors = validate_review(review)
+            self.assertTrue(any("REV-XXX" in e for e in errors), bad)
+
+    def test_rejected_evidence_types_validated_even_when_other_satisfies(self):
+        def rejected_item():
+            review = valid_review()
+            item = review["items"][0]
+            item["disposition"] = "REJECTED_WITH_RATIONALE"
+            item["rationale"] = "critério X já atendido"
+            return review, item
+
+        # arbitration_ref válida não esconde reviewer_agreed malformado.
+        for bad in ("true", 1, []):
+            review, item = rejected_item()
+            item["arbitration_ref"] = "ADR 0001, arbitragem rodada 2"
+            item["reviewer_agreed"] = bad
+            errors = validate_review(review)
+            self.assertTrue(
+                any("reviewer_agreed: deve ser booleano" in e for e in errors),
+                bad,
+            )
+        # reviewer_agreed=True não esconde arbitration_ref malformada.
+        for bad in (123, "", "  ", []):
+            review, item = rejected_item()
+            item["reviewer_agreed"] = True
+            item["arbitration_ref"] = bad
+            errors = validate_review(review)
+            self.assertTrue(
+                any("arbitration_ref: deve ser" in e for e in errors), bad
+            )
+        # None explícito é ausência, não erro de tipo.
+        review, item = rejected_item()
+        item["reviewer_agreed"] = None
+        item["arbitration_ref"] = "ADR 0001, arbitragem rodada 2"
+        self.assertEqual(validate_review(review), [])
+        review, item = rejected_item()
+        item["reviewer_agreed"] = True
+        item["arbitration_ref"] = None
+        self.assertEqual(validate_review(review), [])
+        # False é booleano válido; quem fecha é a arbitragem.
+        review, item = rejected_item()
+        item["reviewer_agreed"] = False
+        item["arbitration_ref"] = "ADR 0001, arbitragem rodada 2"
+        self.assertEqual(validate_review(review), [])
+
     def test_fixed_requires_real_sha(self):
         for bad in (None, "", "xyz", "ABC1234", "a" * 41):
             review = valid_review()
@@ -101,6 +151,10 @@ class ValidateReviewTest(unittest.TestCase):
         item["arbitration_ref"] = "  "
         self.assertTrue(validate_review(review))
         item["arbitration_ref"] = "ADR 0001, arbitragem rodada 2"
+        # reviewer_agreed="true" (string) segue inválido mesmo com
+        # arbitragem válida; só fecha com o campo bem-formado.
+        self.assertTrue(validate_review(review))
+        item["reviewer_agreed"] = False
         self.assertEqual(validate_review(review), [])
         del item["arbitration_ref"]
         item["reviewer_agreed"] = True
