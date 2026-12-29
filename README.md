@@ -54,7 +54,7 @@ ainda não existe e exige o App porteiro — ver ADR 0002.
 
 O provider gateway (`orchestrator/providers.py`) decide qual canal
 (provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
-a chamada: estado persistido no store (schema v4), seleção por
+a chamada: estado persistido no store (schema v5), seleção por
 capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe
@@ -67,6 +67,28 @@ allowlist e do registro model→família do núcleo
 (`orchestrator/families.py`): typo não cria família nova e modelo
 não se declara de outra família. `record_outcome` exige a lease
 da chamada; `head_sha` é sempre SHA completo de 40 hex.
+
+## Walking skeleton de missão (issue #16, fatia fake)
+
+`orchestrator/mission.py` é a espinha supervisionada: CLI de missão
+(criar/retomar/inspecionar), cliente GitHub injetável e loop
+issue → autor (gateway) → branch/PR idempotentes → CI no head →
+revisor de família distinta → review estruturado → gate, terminando
+em `READY_TO_MERGE` **sem merge** (merge segue exigindo autorização
+humana). Estado da missão persiste no store (schema v5); retomar
+após interrupção não duplica PR/comentário (chaves determinísticas
+de branch/marker + `run_id` por passo). Custo por missão (rodadas,
+requests, tokens, tempo manual/decorrido) sai no `inspect`.
+`WAITING_REVIEWER`, cooldown com reroteamento, `WAITING_AUTH` e
+teto de orçamento são representados. Nesta fatia só o adaptador
+fake roda (`--fake` obrigatório); adaptador real/sandbox é a #4 e
+missão real pequena é critério restante da #16:
+
+```bash
+ai-orchestrator-mission create m1 --fake --issue 16
+ai-orchestrator-mission run m1 --fake
+ai-orchestrator-mission inspect m1 --fake
+```
 
 ## Decisões
 
@@ -101,6 +123,7 @@ participantes; publicação em PyPI está fora de escopo, issue #20):
 python3 -m pip install .
 ai-orchestrator-review-gate --help
 ai-orchestrator-profile orchestrator.yml
+ai-orchestrator-mission --help
 ./scripts/test-clean-install.sh   # venv novo + entrypoints
 # PYTHON=<interpretador> escolhe a base do venv (CI passa o do setup-python)
 ```

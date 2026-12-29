@@ -42,7 +42,8 @@ class DistributionTest(unittest.TestCase):
         scripts = _pyproject()["project"]["scripts"]
         self.assertEqual(
             set(scripts),
-            {"ai-orchestrator-review-gate", "ai-orchestrator-profile"})
+            {"ai-orchestrator-review-gate", "ai-orchestrator-profile",
+             "ai-orchestrator-mission"})
         for target in scripts.values():
             module_name, _, attr = target.partition(":")
             self.assertTrue(callable(getattr(import_module(module_name),

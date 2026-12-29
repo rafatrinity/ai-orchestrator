@@ -18,6 +18,8 @@ cd "$TMP"
 "$TMP/venv/bin/ai-orchestrator-review-gate" --help > "$TMP/help.txt"
 grep -q "usage:" "$TMP/help.txt"
 "$TMP/venv/bin/ai-orchestrator-profile" "$ROOT/orchestrator.yml"
+"$TMP/venv/bin/ai-orchestrator-mission" --help > "$TMP/mission-help.txt"
+grep -q "usage:" "$TMP/mission-help.txt"
 "$TMP/venv/bin/python" - <<'PYEOF'
 import importlib.metadata
 import orchestrator

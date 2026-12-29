@@ -3,7 +3,8 @@
 Estado operacional (tarefas, eventos, runs, locks, registros de gate,
 estado de provedores/leases/orçamentos do gateway — schema v2;
 rodadas de review persistidas por PR — schema v3; reservas de
-orçamento/uso por canal — schema v4) vive
+orçamento/uso por canal — schema v4; missões do walking
+skeleton — schema v5) vive
 fora do repositório versionado: o caminho default é
 ``~/.local/state/ai-orchestrator/state.sqlite3`` (ou a variável de
 ambiente ``ORCHESTRATOR_STATE_DB``); testes passam um caminho tmp.
@@ -58,7 +59,7 @@ from .states import (
     transition as _check_transition,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -225,6 +226,14 @@ CREATE TABLE IF NOT EXISTS provider_usage (
 );
 CREATE INDEX IF NOT EXISTS provider_usage_channel_time
     ON provider_usage (channel_id, created_at);
+CREATE TABLE IF NOT EXISTS missions (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+    repo TEXT NOT NULL,
+    issue_number INTEGER NOT NULL CHECK (issue_number > 0),
+    data TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS task_budgets (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id),
     max_rounds INTEGER NOT NULL CHECK (max_rounds >= 0),
@@ -729,6 +738,41 @@ class Store:
             (repo, pr_number),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- missões (walking skeleton, issue #16) -------------------------
+
+    def save_mission(self, task_id: str, repo: str, issue_number: int,
+                     data: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
+        """Upsert do registro operacional da missão (JSON validado pelo runner)."""
+        if self.get_task(task_id) is None:
+            raise StoreError(f"tarefa inexistente: {task_id!r}")
+        if not isinstance(repo, str) or not repo.strip():
+            raise StoreError("repo da missão obrigatório")
+        if (not isinstance(issue_number, int) or isinstance(issue_number, bool)
+                or issue_number <= 0):
+            raise StoreError("issue_number deve ser inteiro positivo")
+        if not isinstance(data, dict):
+            raise StoreError("data da missão deve ser objeto")
+        ts = time.time() if now is None else now
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                "INSERT INTO missions (task_id, repo, issue_number, data,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(task_id) DO UPDATE SET repo=excluded.repo,"
+                " issue_number=excluded.issue_number, data=excluded.data,"
+                " updated_at=excluded.updated_at",
+                (task_id, repo, issue_number,
+                 json.dumps(data, sort_keys=True), ts, ts))
+        return self.get_mission(task_id)  # type: ignore[return-value]
+
+    def get_mission(self, task_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT task_id, repo, issue_number, data, created_at, updated_at"
+            " FROM missions WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            return None
+        out = dict(row); out["data"] = json.loads(out["data"]); return out
 
     # -- locks --------------------------------------------------------
 

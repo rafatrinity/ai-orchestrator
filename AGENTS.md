@@ -140,6 +140,16 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `review.json` da `main`: declara `CHANGES_REQUESTED` honesto no
     primeiro commit (invariant 8).
 
+15. **Walking skeleton supervisionado (issue #16).** A espinha de
+    missão (`orchestrator/mission.py`) roda issue → autor → PR →
+    CI → revisor de família distinta → gate e para em
+    `READY_TO_MERGE` instruindo merge autorizado — nunca mergeia.
+    Efeitos externos são idempotentes por chave determinística
+    (branch/marker) e transições por `run_id` de passo; retomar
+    após interrupção não duplica PR/comentário. Fatia atual é fake
+    (`--fake` obrigatório); adaptador real/sandbox é a #4, sem
+    fingir proveniência nem autonomia.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

@@ -27,6 +27,7 @@ dev = [
 [project.scripts]
 ai-orchestrator-review-gate = "orchestrator.review_gate:main"
 ai-orchestrator-profile = "orchestrator.profile:main"
+ai-orchestrator-mission = "orchestrator.mission:main"
 
 [project.urls]
 Repository = "https://github.com/rafatrinity/ai-orchestrator"
