@@ -592,6 +592,19 @@ class Store:
             (task_id, head_sha),
         ).fetchone()
 
+    def latest_gate(self, task_id: str,
+                    head_sha: str | None) -> dict[str, Any] | None:
+        """Último gate registrado p/ o head exato (leitura pública).
+
+        Consumo de READY_TO_MERGE revalida contra este registro +
+        base atual; estado sozinho nunca autoriza merge.
+        """
+        row = self._latest_gate(task_id, head_sha)
+        if row is None:
+            return None
+        return {"allowed": row["allowed"] == 1,
+                "reasons": json.loads(row["reasons"])}
+
     # -- transições ---------------------------------------------------
 
     def transition(

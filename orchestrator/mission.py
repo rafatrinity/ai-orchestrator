@@ -620,6 +620,7 @@ class MissionRunner:
                 "next_available_at": None, "notify_human": False,
                 "manual_seconds": manual_seconds, "started_at": now,
                 "steps": 0, "retryable": False,
+                "gate_base_sha": None, "ready_base_sha": None,
                 "pending_author": None, "pending_review": None,
                 "pending_review_raw": None,
                 "failed_channels": {},
@@ -658,11 +659,84 @@ class MissionRunner:
         # head_sha tem fonte única: a tarefa no store. O head do
         # checkpoint do autor vive em pending_author até a transição
         # CI_PENDING registrá-lo; data["head_sha"] é só espelho.
+        ready = task["state"] == TaskState.READY_TO_MERGE.value
+        bound_base = data.get("ready_base_sha") if ready else None
         return {"task_id": task_id, "repo": mission["repo"],
                 "issue_number": mission["issue_number"],
                 **data, "state": task["state"],
                 "head_sha": task["head_sha"], "cost": cost,
+                # READY_TO_MERGE é autorização vinculada à base
+                # avaliada, não cheque em branco: base pode mover
+                # depois do recheck/transição, então consumo/merge
+                # exige revalidate_ready_to_merge() no ato.
+                "ready_to_merge_base_sha": bound_base,
+                "merge_requires_base_revalidation": ready,
+                "merge_authorization": ({
+                    "bound_base_sha": bound_base,
+                    "head_sha": task["head_sha"],
+                    "requires_base_revalidation": True,
+                    "authorized": False,
+                    "reason": ("revalidar base atual contra "
+                               "bound_base_sha no consumo/merge; "
+                               "estado READY_TO_MERGE sozinho não "
+                               "autoriza merge"),
+                } if ready else None),
                 "events": self.store.events(task_id)}
+
+    def revalidate_ready_to_merge(self, task_id: str) -> dict[str, Any]:
+        """Revalida READY_TO_MERGE no consumo (antes de mergear).
+
+        Janela residual inevitável: base pode mover depois do
+        último recheck pré-transição — ou a qualquer momento
+        depois dela. Por isso READY_TO_MERGE vale só vinculado
+        ao ``ready_base_sha`` avaliado (gate+head idem); quem
+        consome (humano hoje, App #5 amanhã) chama isto no ato
+        do merge e só prossegue com ``valid_for_merge`` True.
+        Base movida/indisponível, head/gate divergente ou estado
+        outro = não autoriza (fail-closed, exige rebase+reteste
+        ou escalação). Autorização humana/App segue separada.
+        """
+        info = self.inspect(task_id)
+        bound = info.get("ready_to_merge_base_sha")
+        result: dict[str, Any] = {
+            "task_id": task_id, "state": info["state"],
+            "head_sha": info["head_sha"],
+            "bound_base_sha": bound, "current_base_sha": None,
+            "requires_base_revalidation": True,
+            "valid_for_merge": False, "reason": "",
+        }
+        if info["state"] != TaskState.READY_TO_MERGE.value:
+            result["reason"] = "missão não está READY_TO_MERGE"
+            return result
+        if not isinstance(bound, str) or not _SHA.fullmatch(bound):
+            result["reason"] = ("READY_TO_MERGE sem base_sha "
+                                "vinculada; fail-closed")
+            return result
+        gate = self.store.latest_gate(task_id, info["head_sha"])
+        if not gate or gate["allowed"] is not True:
+            result["reason"] = "gate não consta allowed p/ o head exato"
+            return result
+        if info.get("gate_base_sha") != bound:
+            result["reason"] = "gate avaliado sobre base divergente"
+            return result
+        try:
+            current = self._fetch_base_sha()
+        except MissionError as exc:
+            result["reason"] = f"{exc}; merge não autorizado"
+            return result
+        result["current_base_sha"] = current
+        if current != bound:
+            result["reason"] = (
+                f"base {self.profile.default_branch} moveu depois "
+                f"do READY_TO_MERGE ({bound[:12]} -> "
+                f"{current[:12]}); autorização vinculada não vale "
+                "p/ a base nova — exige rebase+reteste/escalação")
+            return result
+        result["valid_for_merge"] = True
+        result["reason"] = ("base atual == base vinculada do gate; "
+                            "merge ainda exige autorização "
+                            "humana/App (#5)")
+        return result
 
     # -- loop ----------------------------------------------------------
 
@@ -1272,13 +1346,15 @@ class MissionRunner:
         gate = GateResult(allowed=gate.allowed and not reasons,
                           reasons=reasons)
         pending = {"round": data["round"], "head_sha": data["head_sha"],
+                   "base_sha": data["base_sha"],
                    "review": review, "gate_allowed": gate.allowed,
                    "gate_reasons": list(gate.reasons),
                    "reviewer_family": raw["reviewer_family"],
                    "reviewer_channel": raw["channel_id"],
                    "simulated": bool(data.get("author_fake")
                                      or raw.get("reviewer_fake"))}
-        data.update(reviewer_family=raw["reviewer_family"],
+        data.update(gate_base_sha=data["base_sha"],
+                    reviewer_family=raw["reviewer_family"],
                     reviewer_channel=raw["channel_id"], review=review,
                     gate_reasons=list(gate.reasons),
                     pending_review=pending, pending_review_raw=None)
@@ -1294,6 +1370,11 @@ class MissionRunner:
         return self._apply_review_checkpoint(task_id, data, pending)
 
     def _apply_review_checkpoint(self, task_id, data, pending):
+        if pending.get("base_sha") not in (None, data.get("base_sha")):
+            return self._blocked(
+                task_id, data,
+                "checkpoint de gate vinculado a base divergente da "
+                "missão; fail-closed", notify=True)
         moved = self._base_moved_reason(data)
         if moved:
             return self._blocked(task_id, data, moved, notify=True)
@@ -1349,15 +1430,31 @@ class MissionRunner:
                 "READY_TO_MERGE exige autor e revisor reais",
                 notify=True)
         if pending["gate_allowed"]:
+            # Último recheck imediatamente antes da transição.
+            # Mesmo assim resta janela (base move entre recheck e
+            # consumo): READY_TO_MERGE nasce vinculado a esta
+            # base e merge exige revalidate_ready_to_merge().
+            moved = self._recheck_comment_base(
+                task_id, data, self.profile.repository,
+                data["pr_number"], marker, "review")
+            if moved:
+                return self._blocked(task_id, data, moved, notify=True)
             self._transition(task_id, TaskState.READY_TO_MERGE)
+            data["ready_base_sha"] = pending.get("base_sha") \
+                or data["base_sha"]
+            data["gate_base_sha"] = data["ready_base_sha"]
             data["pending_review"] = None
             data["pending_review_raw"] = None
             data["blocked_reason"] = (
-                "gate fechado; merge exige autorização humana "
+                "gate fechado vinculado à base "
+                f"{data['ready_base_sha']}; merge exige revalidar "
+                "a base atual no consumo "
+                "(revalidate_ready_to_merge) + autorização humana "
                 "(sem merge autônomo nesta fatia)")
             self._save(task_id, data)
         else:
             self._transition(task_id, TaskState.ACTION_REQUIRED)
+            data["ready_base_sha"] = None
             data["round"] += 1
             data["pending_review"] = None
             data["pending_review_raw"] = None

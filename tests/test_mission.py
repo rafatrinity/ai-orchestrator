@@ -656,6 +656,40 @@ class PreMissionGateTest(unittest.TestCase):
         self.assertEqual(result["cost"]["requests"], 2)
         self.assertEqual(result["cost"]["fake_requests"], 0)
 
+    def test_ready_bound_to_base_move_after_recheck_no_merge(self):
+        # Rodada 4 PR #35: janela residual — base move DEPOIS do
+        # recheck pré-transição/READY. Estado segue READY, mas a
+        # autorização é vinculada à base avaliada e o consumo
+        # revalida: base nova não autoriza merge.
+        runner = self._real_runner()
+        created = runner.create("bound1", REPO, 16)
+        with self._stub_gemini_network():
+            result = runner.run("bound1")
+        self.assertEqual(result["state"], "READY_TO_MERGE", result)
+        self.assertEqual(result["gate_base_sha"], created["base_sha"])
+        self.assertEqual(result["ready_base_sha"], created["base_sha"])
+        self.assertEqual(result["ready_to_merge_base_sha"],
+                         created["base_sha"])
+        self.assertTrue(result["merge_requires_base_revalidation"])
+        self.assertFalse(
+            result["merge_authorization"]["authorized"])
+        ok = runner.revalidate_ready_to_merge("bound1")
+        self.assertTrue(ok["valid_for_merge"], ok)
+        self.assertEqual(ok["current_base_sha"], created["base_sha"])
+        # Base move após a transição (janela que nenhum recheck
+        # pré-transição fecha): consumo não autoriza.
+        self.github.branch_shas[(REPO, "main")] = "f" * 40
+        stale = runner.revalidate_ready_to_merge("bound1")
+        self.assertFalse(stale["valid_for_merge"], stale)
+        self.assertEqual(stale["bound_base_sha"], created["base_sha"])
+        self.assertEqual(stale["current_base_sha"], "f" * 40)
+        self.assertIn("não vale", stale["reason"])
+        # Inspect continua mostrando o vínculo, nunca autorização
+        # em branco pelo estado.
+        info = runner.inspect("bound1")
+        self.assertEqual(info["state"], "READY_TO_MERGE")
+        self.assertFalse(info["merge_authorization"]["authorized"])
+
     def test_fake_under_real_identity_never_ready(self):
         runner = self._real_runner(fake_under_real=True)
         runner.create("fake-real", REPO, 16)

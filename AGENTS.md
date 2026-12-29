@@ -323,7 +323,20 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `comment_once`; falha ao apagar bloqueia com correção manual
     explícita) e a missão bloqueia com notificação, sem
     transicionar (rebase+reteste ou escalação humana, nunca gate
-    sobre diff velho). Lock por missão com fencing token monotônico (store
+    sobre diff velho). Janela residual: base pode mover depois do
+    último recheck imediatamente anterior à transição — nenhum
+    recheck fecha isso. Semântica correta: `READY_TO_MERGE` é
+    autorização **vinculada** à `base_sha` avaliada
+    (`gate_base_sha`/`ready_base_sha` no checkpoint e no
+    `inspect`, com `merge_requires_base_revalidation` e
+    `merge_authorization.authorized=false` — estado sozinho nunca
+    autoriza merge); consumo/merge exige
+    `revalidate_ready_to_merge()` no ato, conferindo estado,
+    gate `allowed` p/ o head exato, gate sobre a base vinculada
+    e base atual == vinculada — base movida/indisponível depois
+    do recheck/transição não autoriza merge (fail-closed,
+    rebase+reteste/escalação), e autorização humana/App (#5)
+    segue separada. Lock por missão com fencing token monotônico (store
     schema v7, tombstone sem reset) e heartbeat de renovação
     durante chamada longa/efeito externo: TTL não vence no meio
     p/ outro executor assumir, takeover detectado recusa escrita

@@ -177,7 +177,10 @@ o `base_sha` do PR (base movida no meio bloqueia sem
 transição; comentário de autor/review carrega `base_sha`/
 `head_sha` e, se a base mover durante/depois do
 `comment_once`, o comentário obsoleto é apagado do PR e o
-humano é notificado), lock por missão
+humano é notificado; `READY_TO_MERGE` é vinculado à
+`base_sha` avaliada — `inspect` mostra `ready_to_merge_base_sha`
+e merge exige `revalidate_ready_to_merge()` no consumo, pois a
+base pode mover depois do último recheck pré-transição), lock por missão
 com fencing token monotônico e heartbeat de renovação durante
 chamada longa (dois executores não executam; takeover/escrita
 obsoleta é recusado antes do efeito seguinte). Revisor ainda fake trava o gate: a
