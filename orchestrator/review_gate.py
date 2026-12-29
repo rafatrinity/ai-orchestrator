@@ -1,20 +1,30 @@
 """CLI do check ``review-gate``.
 
-Contrato (ver AGENTS.md): cada PR carrega ``.orchestrator/review.json``
-na branch, com o review estruturado mais recente (schema de
-``orchestrator.review``). Este CLI valida o arquivo e calcula o gate.
+Contrato (ver AGENTS.md invariant 8): cada PR carrega
+``.orchestrator/review.json`` na branch, com o review estruturado mais
+recente (schema de ``orchestrator.review``), incluindo ``head_sha`` —
+o SHA exato do commit revisado.
 
-Fail-closed: arquivo ausente, JSON inválido, review inválido ou CI não
-confirmado verde encerram com código 1 e a razão nomeada. ``--ci-green``
-só deve ser ``true`` quando um job anterior confirmou o CI verde no
-SHA do head (no workflow, o job ``review-gate`` depende do ``verify``);
-qualquer outro valor bloqueia.
+Vínculo com o head real (fail-closed): ``--head-sha`` (no workflow,
+``github.event.pull_request.head.sha``) precisa ser o ``head_sha``
+revisado, ou um sucessor cujo diff desde o SHA revisado toque **só**
+``.orchestrator/review.json`` (``--changed-since-review``, calculado
+pelo workflow com ``git diff --name-only <revisado>..<head>``). É o
+ciclo pós-veredito: o commit que grava o veredito não pode conter o
+próprio SHA, então ele só atualiza o review.json sobre o commit
+revisado. Aprovação antiga não passa em commit novo com código.
+
+Arquivo ausente, JSON inválido, review inválido, head divergente ou
+CI não confirmado verde encerram com código 1 e a razão nomeada.
+``--ci-green`` só deve ser ``true`` com CI verde confirmado no SHA do
+head (no workflow, o job ``review-gate`` depende do ``verify``).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -30,6 +40,17 @@ def main(argv: list[str] | None = None) -> int:
         "--ci-green",
         default="unknown",
         help="'true' somente com CI verde confirmado no SHA do head",
+    )
+    parser.add_argument(
+        "--head-sha",
+        default=os.environ.get("ORCHESTRATOR_HEAD_SHA", ""),
+        help="SHA real do head do PR (obrigatório; fail-closed sem ele)",
+    )
+    parser.add_argument(
+        "--changed-since-review",
+        default="",
+        help="arquivos alterados entre o head_sha revisado e o head "
+        "real, separados por vírgula (workflow: git diff --name-only)",
     )
     args = parser.parse_args(argv)
 
@@ -51,11 +72,31 @@ def main(argv: list[str] | None = None) -> int:
         False if args.ci_green == "false" else None
     )
     gate = evaluate_gate(review, ci_green=ci_green)
-    if not gate.allowed:
-        for reason in gate.reasons:
+    reasons = list(gate.reasons)
+
+    reviewed = review.get("head_sha") if isinstance(review, dict) else None
+    head = args.head_sha.strip()
+    if not head:
+        reasons.append(
+            "head real do PR não informado (--head-sha); "
+            "vínculo do review não confirmado"
+        )
+    elif isinstance(reviewed, str) and reviewed and head != reviewed:
+        changed = [c.strip() for c in args.changed_since_review.split(",")
+                   if c.strip()]
+        if changed != [DEFAULT_REVIEW_PATH]:
+            reasons.append(
+                f"review é do SHA {reviewed}, head real é {head} e o diff "
+                f"desde o revisado não é só {DEFAULT_REVIEW_PATH} "
+                f"({changed or 'não informado'}); aprovação antiga não vale"
+            )
+
+    if reasons:
+        for reason in reasons:
             print(f"review-gate: BLOQUEADO — {reason}", file=sys.stderr)
         return 1
-    print("review-gate: gate fechado (review aprovado, sem REV pendente, CI verde)")
+    print("review-gate: gate fechado (review aprovado no SHA do head, "
+          "sem REV pendente, CI verde)")
     return 0
 
 

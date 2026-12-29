@@ -190,6 +190,67 @@ class StoreTest(unittest.TestCase):
         self.assertTrue(self.store.release_lock("branch:main", "run-b"))
         self.assertFalse(self.store.release_lock("branch:main", "run-b"))
 
+    def test_guard_old_gate_does_not_authorize_new_head(self):
+        # Cenário exato do bloqueante: gate True no SHA conhecido,
+        # transition informando SHA novo não pode reusar nem sobrescrever.
+        self._task_in_review()
+        self.store.record_gate("t1", "abc1234", GateResult(True, []))
+        with self.assertRaises(GuardRejected):
+            self.store.transition("t1", "READY_TO_MERGE", run_id="g1",
+                                  head_sha="def5678")
+        task = self.store.get_task("t1")
+        self.assertEqual(task["state"], "IN_REVIEW")
+        self.assertEqual(task["head_sha"], "abc1234")
+
+    def test_empty_head_sha_rejected_everywhere(self):
+        for bad in ("", "   ", 123, []):
+            with self.assertRaises(StoreError, msg=repr(bad)):
+                self.store.create_task("tx", run_id=f"c-{bad!r}", head_sha=bad)
+        self._task_in_review()
+        for bad in ("", "  "):
+            with self.assertRaises(StoreError):
+                self.store.transition("t1", "ACTION_REQUIRED",
+                                      run_id=f"a-{bad!r}", head_sha=bad)
+        # Head conhecido não foi apagado.
+        self.assertEqual(self.store.get_task("t1")["head_sha"], "abc1234")
+        self.assertEqual(self.store.get_task("t1")["state"], "IN_REVIEW")
+
+    def test_empty_head_does_not_bypass_retest_guard(self):
+        self._task_in_review()
+        self.store.transition("t1", "ACTION_REQUIRED", run_id="a1")
+        self.store.transition("t1", "RETEST", run_id="a2", head_sha="abc1234")
+        with self.assertRaises(StoreError):
+            self.store.transition("t1", "IN_REVIEW", run_id="a3", head_sha="")
+        self.assertEqual(self.store.get_task("t1")["state"], "RETEST")
+
+    def test_record_gate_validates_sha_format_and_appends_event(self):
+        self._task_in_review()
+        for bad in ("xyz", "ABC1234", "abc123", "abc1234\n", "", None):
+            with self.assertRaises(StoreError, msg=repr(bad)):
+                self.store.record_gate("t1", bad, GateResult(True, []))
+        before = len(self.store.events("t1"))
+        self.store.record_gate("t1", "abc1234", GateResult(True, []))
+        events = self.store.events("t1")
+        self.assertEqual(len(events), before + 1)
+        self.assertEqual(events[-1]["kind"], "gate_recorded")
+        self.assertEqual(events[-1]["head_sha"], "abc1234")
+
+    def test_gate_records_append_only(self):
+        self._task_in_review()
+        self.store.record_gate("t1", "abc1234", GateResult(True, []))
+        conn = sqlite3.connect(self.db)
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE gate_records SET allowed = 0")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM gate_records")
+        conn.close()
+
+    def test_lock_rejects_empty_resource_or_owner(self):
+        for resource, owner in (("", "a"), ("  ", "a"), ("x", ""), ("x", " "),
+                                (None, "a"), ("x", None)):
+            with self.assertRaises(StoreError, msg=f"{resource!r}/{owner!r}"):
+                self.store.acquire_lock(resource, owner, ttl_seconds=60)
+
     def test_lock_ttl_must_be_positive(self):
         with self.assertRaises(StoreError):
             self.store.acquire_lock("x", "a", ttl_seconds=0)

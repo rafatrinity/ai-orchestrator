@@ -22,8 +22,9 @@ Garantias:
   aquele SHA). ``RETEST → IN_REVIEW`` só sem novo commit: o head
   precisa ser conhecido e igual ao registrado; head novo (ou
   desconhecido) volta por ``CI_PENDING``.
-- **Eventos append-only.** Triggers no banco recusam UPDATE/DELETE
-  na tabela de eventos.
+- **Eventos e registros de gate append-only.** Triggers recusam
+  UPDATE/DELETE em `events` e `gate_records`; cada `record_gate`
+  também grava evento `gate_recorded` na mesma transação.
 - **Locks lógicos com expiração.** Lock expirado pode ser tomado;
   lock vigente de outro dono não; só o dono libera.
 """
@@ -33,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -44,6 +46,24 @@ from .states import InvalidTransition, TaskState, transition as _check_transitio
 SCHEMA_VERSION = 1
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
+_COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
+
+
+def _valid_head(value: object) -> str | None:
+    """Head normalizado ou None se ausente/inválido (legado vazio)."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _require_head(value: object, *, allow_none: bool) -> str | None:
+    """Valida head_sha informado: None (se permitido) ou str não vazia."""
+    if value is None and allow_none:
+        return None
+    head = _valid_head(value)
+    if head is None:
+        raise StoreError("head_sha deve ser string não vazia")
+    return head
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -96,6 +116,12 @@ CREATE TABLE IF NOT EXISTS gate_records (
     reasons TEXT NOT NULL DEFAULT '[]',
     recorded_at REAL NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS gate_records_no_update
+BEFORE UPDATE ON gate_records
+BEGIN SELECT RAISE(ABORT, 'gate_records é append-only'); END;
+CREATE TRIGGER IF NOT EXISTS gate_records_no_delete
+BEFORE DELETE ON gate_records
+BEGIN SELECT RAISE(ABORT, 'gate_records é append-only'); END;
 """
 
 
@@ -149,22 +175,49 @@ class Store:
     # -- schema -----------------------------------------------------
 
     def migrate(self) -> None:
-        """Aplica o schema; idempotente e seguro de reaplicar."""
-        with self._conn:
-            self._conn.executescript(_SCHEMA)
-            row = self._conn.execute(
-                "SELECT value FROM schema_meta WHERE key = 'schema_version'"
+        """Aplica o schema; idempotente e seguro de reaplicar.
+
+        Sem ``executescript`` (que faz commit implícito antes): as
+        instruções rodam uma a uma dentro de uma transação explícita,
+        e banco de versão futura é recusado antes de qualquer DDL.
+        """
+        conn = self._conn
+        started = not conn.in_transaction
+        if started:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            has_meta = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table'"
+                " AND name='schema_meta'"
             ).fetchone()
-            if row is None:
-                self._conn.execute(
-                    "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?)",
-                    (str(SCHEMA_VERSION),),
-                )
-            elif int(row["value"]) > SCHEMA_VERSION:
-                raise StoreError(
-                    f"banco em schema v{row['value']}, motor suporta até "
-                    f"v{SCHEMA_VERSION}; recusando interpretar"
-                )
+            if has_meta:
+                row = conn.execute(
+                    "SELECT value FROM schema_meta WHERE key='schema_version'"
+                ).fetchone()
+                if row is not None and int(row["value"]) > SCHEMA_VERSION:
+                    raise StoreError(
+                        f"banco em schema v{row['value']}, motor suporta até "
+                        f"v{SCHEMA_VERSION}; recusando interpretar"
+                    )
+            statement = ""
+            for line in _SCHEMA.splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    conn.execute(statement)
+                    statement = ""
+            if statement.strip():
+                conn.execute(statement)
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_meta (key, value)"
+                " VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+        except BaseException:
+            if started:
+                conn.rollback()
+            raise
+        if started:
+            conn.commit()
 
     @property
     def schema_version(self) -> int:
@@ -225,6 +278,7 @@ class Store:
         now: float | None = None,
     ) -> dict[str, Any]:
         ts = time.time() if now is None else now
+        head_sha = _require_head(head_sha, allow_none=True)
 
         def _create() -> dict[str, Any]:
             existing = self._conn.execute(
@@ -261,11 +315,13 @@ class Store:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def _event(self, task_id, run_id, kind, from_state, to_state, head_sha, ts):
+    def _event(self, task_id, run_id, kind, from_state, to_state, head_sha, ts,
+               detail: dict[str, Any] | None = None):
         self._conn.execute(
             "INSERT INTO events (task_id, run_id, kind, from_state, to_state,"
-            " head_sha, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (task_id, run_id, kind, from_state, to_state, head_sha, ts),
+            " head_sha, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (task_id, run_id, kind, from_state, to_state, head_sha,
+             json.dumps(detail or {}, sort_keys=True), ts),
         )
 
     # -- gate ---------------------------------------------------------
@@ -274,10 +330,19 @@ class Store:
         self, task_id: str, head_sha: str, gate: GateResult,
         *, now: float | None = None,
     ) -> None:
-        """Registra o veredito do gate para um SHA exato (append)."""
-        if not isinstance(head_sha, str) or not head_sha.strip():
-            raise StoreError("head_sha obrigatório para registrar gate")
-        if self.get_task(task_id) is None:
+        """Registra o veredito do gate para um SHA exato (append).
+
+        Também grava evento ``gate_recorded`` na mesma transação.
+        Sem ``run_id``: cada chamada é um registro novo (o mais
+        recente para o SHA é o que vale no guard).
+        """
+        head = _require_head(head_sha, allow_none=False)
+        if head_sha != head or not _COMMIT_SHA.fullmatch(head):
+            raise StoreError(
+                "head_sha do gate deve ser SHA (7-40 hex minúsculo)"
+            )
+        task = self.get_task(task_id)
+        if task is None:
             raise StoreError(f"tarefa inexistente: {task_id!r}")
         ts = time.time() if now is None else now
         with self._conn:
@@ -285,9 +350,15 @@ class Store:
                 "INSERT INTO gate_records (task_id, head_sha, allowed, reasons,"
                 " recorded_at) VALUES (?, ?, ?, ?, ?)",
                 (
-                    task_id, head_sha, 1 if gate.allowed is True else 0,
+                    task_id, head, 1 if gate.allowed is True else 0,
                     json.dumps(list(gate.reasons)), ts,
                 ),
+            )
+            self._event(
+                task_id, None, "gate_recorded", task["state"], task["state"],
+                head, ts,
+                detail={"allowed": gate.allowed is True,
+                        "reasons": list(gate.reasons)},
             )
 
     def _latest_gate(self, task_id: str, head_sha: str | None):
@@ -311,6 +382,7 @@ class Store:
         now: float | None = None,
     ) -> dict[str, Any]:
         ts = time.time() if now is None else now
+        head_sha = _require_head(head_sha, allow_none=True)
         target_state = TaskState(target) if not isinstance(target, TaskState) else target
 
         def _do() -> dict[str, Any]:
@@ -323,10 +395,23 @@ class Store:
             # Máquina pura primeiro: fora do mapa, nada grava.
             _check_transition(origin, target_state)
 
-            known_head = row["head_sha"]
+            known_head = _valid_head(row["head_sha"])
             effective_head = head_sha if head_sha is not None else known_head
 
             if target_state in _GATED_TARGETS:
+                # Gate é do SHA exato conhecido: informar outro SHA
+                # não pode reusar gate antigo nem sobrescrever o head.
+                if known_head is not None and head_sha not in (None, known_head):
+                    raise GuardRejected(
+                        f"{origin.value} -> {target_state.value} com head "
+                        f"divergente do registrado ({known_head!r} != "
+                        f"{head_sha!r}); gate antigo não vale para SHA novo"
+                    )
+                if not effective_head:
+                    raise GuardRejected(
+                        f"{origin.value} -> {target_state.value} exige head "
+                        "conhecido e gate registrado para ele"
+                    )
                 gate = self._latest_gate(task_id, effective_head)
                 if gate is None:
                     raise GuardRejected(
@@ -343,7 +428,7 @@ class Store:
             if origin is TaskState.RETEST and target_state is TaskState.IN_REVIEW:
                 # Critério (issue #10): só sem novo commit. Head novo ou
                 # desconhecido não tem CI confirmado — volta por CI_PENDING.
-                if not known_head or (head_sha is not None and head_sha != known_head):
+                if known_head is None or (head_sha is not None and head_sha != known_head):
                     raise GuardRejected(
                         "RETEST -> IN_REVIEW só sem novo commit "
                         f"(head registrado {known_head!r}, informado "
@@ -380,6 +465,9 @@ class Store:
         """True se adquiriu/renovou; False se outro dono vigente segura."""
         if ttl_seconds <= 0:
             raise StoreError("ttl_seconds deve ser positivo")
+        for name, value in (("resource", resource), ("owner", owner)):
+            if not isinstance(value, str) or not value.strip():
+                raise StoreError(f"{name} do lock obrigatório e não vazio")
         ts = time.time() if now is None else now
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")

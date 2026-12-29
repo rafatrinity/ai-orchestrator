@@ -137,6 +137,11 @@ def validate_review(review: Any) -> list[str]:
     ):
         errors.append(f"round: inteiro entre 1 e {MAX_REVIEW_ROUNDS}")
 
+    head_sha = review.get("head_sha")
+    if not _nonempty_str(head_sha) or not _COMMIT_SHA.fullmatch(head_sha):
+        errors.append(
+            "head_sha: obrigatório, SHA (7-40 hex minúsculo) do commit revisado"
+        )
     if not _one_of(review.get("docs_sync"), DOCS_SYNC_VALUES):
         errors.append(f"docs_sync: deve ser um de {sorted(DOCS_SYNC_VALUES)}")
 

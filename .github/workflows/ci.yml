@@ -20,3 +20,35 @@ jobs:
         run: python -m pip install --disable-pip-version-check pyyaml
       - name: Verify
         run: ./scripts/verify.sh
+
+  review-gate:
+    # Check do gate de merge (issue #2), ainda NÃO required no
+    # ruleset. Depende do verify verde no mesmo SHA (sem duplicar o
+    # job): verify vermelho => este job é pulado, nunca liberado.
+    # Fail-closed: sem review.json válido, aprovado e vinculado ao
+    # head real, falha.
+    if: github.event_name == 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Review gate
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          reviewed="$(python3 -c "import json; print(json.load(open('.orchestrator/review.json')).get('head_sha',''))" 2>/dev/null || true)"
+          changed=""
+          if [ -n "$reviewed" ] && [ "$reviewed" != "$HEAD_SHA" ]; then
+            changed="$(git diff --name-only "$reviewed..$HEAD_SHA" | paste -sd, - || true)"
+          fi
+          python -m orchestrator.review_gate \
+            --review .orchestrator/review.json \
+            --ci-green true \
+            --head-sha "$HEAD_SHA" \
+            --changed-since-review "$changed"

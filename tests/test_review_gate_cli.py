@@ -13,14 +13,16 @@ VALID = {
     "reviewer_family": "google",
     "round": 1,
     "docs_sync": "SYNCED",
+    "head_sha": "abc1234",
     "items": [],
 }
 
 
-def run_cli(review_path, ci_green="true"):
+def run_cli(review_path, ci_green="true", head_sha="abc1234", changed=""):
     return subprocess.run(
         [sys.executable, "-m", "orchestrator.review_gate",
-         "--review", str(review_path), "--ci-green", ci_green],
+         "--review", str(review_path), "--ci-green", ci_green,
+         "--head-sha", head_sha, "--changed-since-review", changed],
         cwd=ROOT, capture_output=True, text=True,
     )
 
@@ -70,6 +72,27 @@ class ReviewGateCliTest(unittest.TestCase):
         self._write(dict(VALID, verdict="CHANGES_REQUESTED"))
         result = run_cli(self.path)
         self.assertEqual(result.returncode, 1)
+
+    def test_stale_approval_on_new_head_blocks(self):
+        self._write(VALID)
+        # Head novo com código: aprovação antiga não passa.
+        result = run_cli(self.path, head_sha="def5678",
+                         changed="orchestrator/store.py")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("aprovação antiga não vale", result.stderr)
+        # Sem diff informado também bloqueia (fail-closed).
+        result = run_cli(self.path, head_sha="def5678")
+        self.assertEqual(result.returncode, 1)
+        # Sucessor que só atualiza o review.json: vínculo ok.
+        result = run_cli(self.path, head_sha="def5678",
+                         changed=".orchestrator/review.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_head_sha_blocks(self):
+        self._write(VALID)
+        result = run_cli(self.path, head_sha="")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("head real", result.stderr)
 
     def test_ci_not_confirmed_blocks_even_if_approved(self):
         self._write(VALID)

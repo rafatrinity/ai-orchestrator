@@ -38,18 +38,25 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
    entregar; isso é controle de qualidade do autor, não revisão.
 8. **Contrato do `review-gate`.** Todo PR carrega
    `.orchestrator/review.json` na branch com o review estruturado
-   mais recente (schema de `orchestrator/review.py`). Antes da
-   revisão cruzada, o arquivo declara honestamente o veredito
-   pendente (ex.: `CHANGES_REQUESTED`, itens vazios) e o check
-   `review-gate` fica vermelho — fail-closed, sem exceção para
-   arquivo ausente. Após o veredito, o arquivo é atualizado com o
-   resultado real e as dispositions; só então o check fecha. O
-   workflow ainda não é required no ruleset (decisão registrada na
-   issue #2).
+   mais recente (schema de `orchestrator/review.py`), incluindo
+   `head_sha`: o SHA exato do commit revisado. O check compara com o
+   head real do PR — aprovação antiga não passa em commit novo.
+   Ciclo pós-veredito: o commit que grava o veredito no
+   `review.json` não pode conter o próprio SHA, então ele só toca
+   `.orchestrator/review.json` sobre o commit revisado, e o check
+   aceita esse sucessor apenas se o diff desde o SHA revisado for
+   exatamente esse arquivo. Antes da revisão cruzada, o arquivo
+   declara honestamente o veredito pendente (ex.:
+   `CHANGES_REQUESTED`) e o check fica vermelho — fail-closed, sem
+   exceção para arquivo ausente. O workflow ainda não é required no
+   ruleset (decisão registrada na issue #2).
 9. **Guard gate↔transições.** No store, entrar em `READY_TO_MERGE`
    ou `MERGED` exige `GateResult.allowed is True` registrado para o
-   SHA exato do head; `RETEST → IN_REVIEW` só sem novo commit (head
-   conhecido e igual ao registrado), senão volta por `CI_PENDING`.
+   SHA exato do head conhecido — informar SHA divergente não reusa
+   gate antigo nem sobrescreve o head; `RETEST → IN_REVIEW` só sem
+   novo commit (head conhecido e igual ao registrado), senão volta
+   por `CI_PENDING`. `head_sha` vazio/espaços é rejeitado em toda
+   escrita.
 
 ## Autonomia e merge (estado atual)
 
