@@ -1,5 +1,5 @@
 {
-  "verdict": "CHANGES_REQUESTED",
+  "verdict": "APPROVED",
   "author_family": "anthropic",
   "reviewer_family": "google",
   "round": 4,
@@ -12,7 +12,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "rodada só consumida em review concluído; falha actual_rounds=0",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -22,7 +22,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "sem adaptador reconcilia reserva a zero",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -32,7 +32,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "checkpoint autor antes dos efeitos; retomada sem rechamar/recobrar",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -42,7 +42,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "checkpoint review/gate/rodada atômico no store",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -52,7 +52,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "CI reconsultado no head antes do revisor e do gate",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -62,7 +62,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "inspect head_sha fonte única: tarefa no store",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -72,7 +72,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "ESCALATED de IN_PROGRESS/RETEST com retomada segura",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -82,7 +82,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "exceção do adaptador vira outcome=error e reroteia",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -92,7 +92,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "fake persistido no finally mesmo em exceção",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -102,7 +102,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "pr_number fake sequencial sem colisão",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 2",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "d1079158302d6f2a80f764a2e4ac43133bd582dc"
     },
@@ -112,7 +112,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "CI vermelho limpa pending_author antes IN_PROGRESS; transição CI consome checkpoint",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -122,7 +122,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "checkpoint bruto review antes record_outcome/CI; interrupção retoma sem rechamar",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -132,7 +132,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "CI não verde aguarda no checkpoint bruto/checkpoint sem queimar rodada",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -142,7 +142,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "WAITING_REVIEWER exclui canais falhos da rodada no peek",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -152,7 +152,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "revisor família do autor reconcilia reserva a zero antes liberar",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "2c986f2e2360eea39c4d8651c9552814dc64f96d"
     },
@@ -162,7 +162,7 @@
       "category": "mission",
       "location": "orchestrator/mission.py",
       "description": "lease inexistente (cleanup) ou expirada reconcilia orçamento idempotente + release; resume sem rechamar",
-      "suggested_fix": "corrigido; revisor confirmar na rodada 4",
+      "suggested_fix": "corrigido; confirmado na rodada 4",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "a8456c9254d19efb96c018d3511794b1a9c63236"
     }
