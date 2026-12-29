@@ -2,7 +2,8 @@
 
 Estado operacional (tarefas, eventos, runs, locks, registros de gate,
 estado de provedores/leases/orçamentos do gateway — schema v2;
-rodadas de review persistidas por PR — schema v3) vive
+rodadas de review persistidas por PR — schema v3; reservas de
+orçamento/uso por canal — schema v4) vive
 fora do repositório versionado: o caminho default é
 ``~/.local/state/ai-orchestrator/state.sqlite3`` (ou a variável de
 ambiente ``ORCHESTRATOR_STATE_DB``); testes passam um caminho tmp.
@@ -57,26 +58,34 @@ from .states import (
     transition as _check_transition,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
-_COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def _valid_head(value: object) -> str | None:
-    """Head normalizado ou None se ausente/inválido (legado vazio)."""
-    if isinstance(value, str) and value.strip():
-        return value.strip()
+    """Head válido (40 hex minúsculo exatos) ou None se ausente/inválido.
+
+    SHA curto é ambíguo e não é identidade para decisão de gate
+    (issue #18): valor legado curto/vazio conta como desconhecido,
+    nunca como head utilizável.
+    """
+    if isinstance(value, str) and _COMMIT_SHA.fullmatch(value):
+        return value
     return None
 
 
 def _require_head(value: object, *, allow_none: bool) -> str | None:
-    """Valida head_sha informado: None (se permitido) ou str não vazia."""
+    """Valida head_sha informado: None (se permitido) ou 40 hex exatos."""
     if value is None and allow_none:
         return None
     head = _valid_head(value)
     if head is None:
-        raise StoreError("head_sha deve ser string não vazia")
+        raise StoreError(
+            "head_sha deve ser SHA completo (40 hex minúsculo): "
+            f"{value!r}"
+        )
     return head
 
 _SCHEMA = """
@@ -153,6 +162,9 @@ CREATE TABLE IF NOT EXISTS provider_state (
         CHECK (consecutive_latency_failures >= 0),
     last_error_kind TEXT,
     disabled_from_status TEXT,
+    rpm_limit INTEGER CHECK (rpm_limit IS NULL OR rpm_limit >= 1),
+    tpm_limit INTEGER CHECK (tpm_limit IS NULL OR tpm_limit >= 1),
+    rpd_limit INTEGER CHECK (rpd_limit IS NULL OR rpd_limit >= 1),
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -190,6 +202,29 @@ BEGIN SELECT RAISE(ABORT, 'review_rounds é append-only'); END;
 CREATE TRIGGER IF NOT EXISTS review_rounds_no_delete
 BEFORE DELETE ON review_rounds
 BEGIN SELECT RAISE(ABORT, 'review_rounds é append-only'); END;
+CREATE TABLE IF NOT EXISTS budget_reservations (
+    lease_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    channel_id TEXT NOT NULL,
+    reserved_rounds INTEGER NOT NULL CHECK (reserved_rounds >= 0),
+    reserved_requests INTEGER NOT NULL CHECK (reserved_requests >= 0),
+    reserved_tokens INTEGER NOT NULL CHECK (reserved_tokens >= 0),
+    actual_rounds INTEGER CHECK (actual_rounds IS NULL OR actual_rounds >= 0),
+    actual_requests INTEGER CHECK (actual_requests IS NULL OR actual_requests >= 0),
+    actual_tokens INTEGER CHECK (actual_tokens IS NULL OR actual_tokens >= 0),
+    discrepancy TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL,
+    reconciled_at REAL
+);
+CREATE TABLE IF NOT EXISTS provider_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    tokens INTEGER NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS provider_usage_channel_time
+    ON provider_usage (channel_id, created_at);
 CREATE TABLE IF NOT EXISTS task_budgets (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id),
     max_rounds INTEGER NOT NULL CHECK (max_rounds >= 0),
@@ -236,9 +271,15 @@ class Store:
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path is not None else default_db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path)
+        self._conn = sqlite3.connect(self.path, timeout=5.0)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        # Decisão medida (issue #18): contenção multi-processo com
+        # BEGIN IMMEDIATE + busy_timeout de 5s serializou sem erro
+        # (espera máxima observada < 0,1s em 8 processos); WAL não
+        # entrou — journal rollback mantém backup/restore de um
+        # arquivo só. Revisitar se espera real se aproximar do teto.
+        self._conn.execute("PRAGMA busy_timeout = 5000")
         self.migrate()
 
     def close(self) -> None:
@@ -298,6 +339,15 @@ class Store:
                     statement = ""
             if statement.strip():
                 conn.execute(statement)
+            # v3 -> v4: colunas de limite de taxa em tabela existente.
+            cols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(provider_state)")}
+            for col in ("rpm_limit", "tpm_limit", "rpd_limit"):
+                if cols and col not in cols:
+                    conn.execute(
+                        f"ALTER TABLE provider_state ADD COLUMN {col}"
+                        f" INTEGER CHECK ({col} IS NULL OR {col} >= 1)"
+                    )
             # DDL é todo IF NOT EXISTS (v1 -> v2 só acrescenta tabelas);
             # a versão gravada avança na mesma transação.
             conn.execute(
@@ -319,6 +369,24 @@ class Store:
             "SELECT value FROM schema_meta WHERE key = 'schema_version'"
         ).fetchone()
         return int(row["value"])
+
+    def backup(self, destination: str | Path) -> Path:
+        """Backup consistente via API do SQLite (não cópia de arquivo).
+
+        Funciona com o store aberto e escritores concorrentes; o
+        destino é um banco completo e íntegro, restaurável abrindo
+        um ``Store`` nele. Recusa sobrescrever o próprio banco.
+        """
+        dest = Path(destination)
+        if dest.resolve() == self.path.resolve():
+            raise StoreError("backup não pode sobrescrever o próprio banco")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        target = sqlite3.connect(dest)
+        try:
+            self._conn.backup(target)
+        finally:
+            target.close()
+        return dest
 
     # -- idempotência -----------------------------------------------
 
@@ -433,13 +501,20 @@ class Store:
         head = _require_head(head_sha, allow_none=False)
         if head_sha != head or not _COMMIT_SHA.fullmatch(head):
             raise StoreError(
-                "head_sha do gate deve ser SHA (7-40 hex minúsculo)"
+                "head_sha do gate deve ser SHA completo (40 hex minúsculo)"
             )
-        task = self.get_task(task_id)
-        if task is None:
-            raise StoreError(f"tarefa inexistente: {task_id!r}")
         ts = time.time() if now is None else now
-        with self._conn:
+        # Leitura da tarefa dentro da mesma transação de escrita
+        # (BEGIN IMMEDIATE): o estado gravado no evento é o vigente
+        # no commit, e a FK de gate_records/events é conferida com
+        # a linha travada — sem janela entre get_task e INSERT.
+        started = not self._conn.in_transaction
+        if started:
+            self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            task = self.get_task(task_id)
+            if task is None:
+                raise StoreError(f"tarefa inexistente: {task_id!r}")
             self._conn.execute(
                 "INSERT INTO gate_records (task_id, head_sha, allowed, reasons,"
                 " recorded_at) VALUES (?, ?, ?, ?, ?)",
@@ -454,6 +529,12 @@ class Store:
                 detail={"allowed": gate.allowed is True,
                         "reasons": list(gate.reasons)},
             )
+        except BaseException:
+            if started:
+                self._conn.rollback()
+            raise
+        if started:
+            self._conn.commit()
 
     def _latest_gate(self, task_id: str, head_sha: str | None):
         if not head_sha:

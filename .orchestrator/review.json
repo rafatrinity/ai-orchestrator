@@ -2,71 +2,100 @@
   "verdict": "APPROVED",
   "author_family": "anthropic",
   "reviewer_family": "google",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "8251e983582a9abfbb3411be690fbefe58f12903",
+  "head_sha": "909703b56067858d695bb599ba5d13d368541d6e",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
-      "category": "store",
-      "location": "orchestrator/store.py",
-      "description": "Estacionar/escalar/retomar aceitava head_sha novo, pulando RETEST/CI ao voltar para IN_REVIEW",
-      "suggested_fix": "Recusar troca de head ao entrar/sair de ESCALATED/WAITING_AUTH + testes",
+      "category": "review",
+      "location": "providers.py _reconcile_locked",
+      "description": "Delta de uso lancado no instante da reconciliacao poluia janela de taxa corrente",
+      "suggested_fix": "Lancar delta no created_at da reserva + teste tardio",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8251e983582a9abfbb3411be690fbefe58f12903"
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
     },
     {
       "id": "REV-002",
       "severity": "IMPROVEMENT",
-      "category": "profile",
-      "location": "orchestrator/profile.py",
-      "description": "Tipos errados vazavam TypeError ou passavam (schema_version 1.0, enum lista/mapa, chaves mistas, numero gigante)",
-      "suggested_fix": "Validar tipo antes de hash/sort/conversao, erro nomeado",
+      "category": "review",
+      "location": "families.py family_for_model",
+      "description": "Prefixo do ultimo segmento aceitava namespace alheio (spoof de familia)",
+      "suggested_fix": "Validar namespace autor/modelo contra familia + testes",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8251e983582a9abfbb3411be690fbefe58f12903"
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
     },
     {
       "id": "REV-003",
       "severity": "IMPROVEMENT",
-      "category": "profile",
-      "location": "orchestrator/profile.py",
-      "description": "required_checks com virgula/quebra quebraria o transporte por virgula workflow-CLI",
-      "suggested_fix": "Rejeitar virgula/quebra/controle em nome de check",
+      "category": "review",
+      "location": "tests/test_nucleo_dividas.py",
+      "description": "Teste de migracao v3 era falso (so mudava versao em banco v4)",
+      "suggested_fix": "Banco v3 real com dados migra preservando conteudo",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8251e983582a9abfbb3411be690fbefe58f12903"
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
     },
     {
       "id": "REV-004",
       "severity": "IMPROVEMENT",
-      "category": "states",
-      "location": "orchestrator/states.py",
-      "description": "ESCALATED/WAITING_AUTH so de subconjunto de origens e retomada sem payload de decisao humana/reauth",
-      "suggested_fix": "Ampliar origens e registrar decisao quando houver runner",
-      "disposition": "DEFERRED_TO_ISSUE",
-      "issue_number": 11,
-      "rationale": "Fora desta fatia; limite registrado na #11"
+      "category": "review",
+      "location": "tests/test_nucleo_dividas.py",
+      "description": "Probe sem teste multi-processo",
+      "suggested_fix": "8 processos disputando probe, exatamente um vence",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "8e1b7da4fccee3c9d5dde75cc226253e287a5aad"
     },
     {
       "id": "REV-005",
       "severity": "IMPROVEMENT",
-      "category": "profile",
-      "location": "orchestrator/profile.py",
-      "description": "gatekeeper_app_installed/autonomy.current autodeclarados no perfil nao provam instalacao/ativacao do App",
-      "suggested_fix": "Prova real de instalacao/identidade/ativacao no App",
-      "disposition": "DEFERRED_TO_ISSUE",
-      "issue_number": 5,
-      "rationale": "Depende do App porteiro; limite registrado na #5"
+      "category": "review",
+      "location": "providers.py _rate_blocked_until",
+      "description": "next_available pelo uso mais antigo prometia liberacao cedo demais; rodada 2: custo sozinho acima do limite tambem prometia liberacao",
+      "suggested_fix": "Instante exato por expiracao acumulada; custo>limite sem next_available_at + testes",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
     },
     {
       "id": "REV-006",
       "severity": "IMPROVEMENT",
-      "category": "profile",
-      "location": "orchestrator/profile.py",
-      "description": "repository aceitava ../.., ./repo, owner/repo. fora do formato GitHub",
-      "suggested_fix": "Regex estrita owner/repo + rejeitar .git/ponto final",
+      "category": "review",
+      "location": "providers.py acquire / store.py record_gate",
+      "description": "provider_usage crescia sem limite; rodada 2: record_gate lia tarefa fora da transacao de escrita",
+      "suggested_fix": "Podar uso alem da janela RPD; record_gate com BEGIN IMMEDIATE e leitura dentro da transacao + teste",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "8251e983582a9abfbb3411be690fbefe58f12903"
+      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+    },
+    {
+      "id": "REV-007",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "providers.py _rate_blocked_until",
+      "description": "Consulta de uso sem agrupar created_at iguais",
+      "suggested_fix": "GROUP BY created_at com SUM + teste de grupo",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+    },
+    {
+      "id": "REV-008",
+      "severity": "IMPROVEMENT",
+      "category": "review",
+      "location": "families.py family_for_model",
+      "description": "Modelo host/autor/modelo (groq/openai/gpt-oss) recusado",
+      "suggested_fix": "Aceitar 3 segmentos so com host agregador conhecido + testes de spoof",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "909703b56067858d695bb599ba5d13d368541d6e"
+    },
+    {
+      "id": "REV-009",
+      "severity": "NIT",
+      "category": "review",
+      "location": "store.py budget_reservations/provider_usage",
+      "description": "channel_id sem REFERENCES provider_state(channel_id), ao contrario de provider_leases/provider_events",
+      "suggested_fix": "Adicionar FK via migracao/rebuild de tabela na proxima migracao de schema",
+      "disposition": "DEFERRED_TO_ISSUE",
+      "issue_number": 18,
+      "rationale": "Sem impacto funcional (inserts via gateway com canal registrado, foreign_keys=ON); correcao exige rebuild de tabela, fora do lote barato; residual registrado na #18, que permanece aberta por ele"
     }
   ]
 }

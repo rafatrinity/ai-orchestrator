@@ -87,9 +87,15 @@ relatado nos primeiros merges autônomos.
 - Estado operacional é o SQLite local fora do repo. Backup é cópia
   periódica do arquivo fora da VM + restore testado; integridade
   conferida na abertura (schema versionado, versão futura
-  recusada, registros append-only). WAL/`busy_timeout` só entram
-  se teste de contenção multi-processo real mostrar necessidade —
-  decisão por medição, não por antecipação. Nada de Postgres no MVP.
+  recusada, registros append-only). Decisão por medição (issue
+  #18, 2026-12-29): contenção real de 8 processos disputando
+  leases/orçamento/lock serializou sem erro com `BEGIN IMMEDIATE`
+  + `busy_timeout` explícito de 5s (espera máxima observada
+  < 0,1s), então **WAL não entrou** — journal rollback mantém
+  backup de um arquivo só via API do SQLite (`Store.backup`,
+  restore testado). Revisitar se espera real se aproximar do
+  teto de 5s ou surgir leitor concorrente pesado. Nada de
+  Postgres no MVP.
 - Segredos (chave privada do App, chaves de API) vivem só no fluxo
   seguro/cofre, acessíveis ao processo do motor/porteiro. Worker/
   agente de API **nunca** recebe token do App, credencial de
