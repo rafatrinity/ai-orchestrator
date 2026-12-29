@@ -31,6 +31,20 @@ SQLite, cooldowns e métricas ficam **fora** deste repositório, na
 máquina que roda o motor. Nada de segredos, tokens ou estado
 operacional versionados aqui.
 
+O store (`orchestrator/store.py`) guarda tarefas, eventos
+append-only, runs idempotentes por `run_id`, locks lógicos com
+expiração e registros de gate por SHA, com schema versionado e
+migração idempotente. Caminho default:
+`~/.local/state/ai-orchestrator/state.sqlite3` (ou
+`ORCHESTRATOR_STATE_DB`). Transições passam pela máquina de estados
+e pelo guard da issue #10: `READY_TO_MERGE`/`MERGED` exigem gate
+fechado registrado para o SHA exato; `RETEST → IN_REVIEW` só sem
+novo commit.
+
+Cada PR carrega `.orchestrator/review.json` com o review estruturado
+mais recente; o workflow `review-gate` valida o arquivo e falha
+fechado sem ele ou com gate aberto (contrato no `AGENTS.md`).
+
 ## Decisões
 
 As decisões fundadoras estão em

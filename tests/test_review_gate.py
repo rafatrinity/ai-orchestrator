@@ -11,6 +11,7 @@ def valid_review():
         "reviewer_family": "google",
         "round": 1,
         "docs_sync": "SYNCED",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "items": [
             {
                 "id": "REV-001",
@@ -264,6 +265,20 @@ class GateTest(unittest.TestCase):
         result = evaluate_gate(review, ci_green=False)
         self.assertFalse(result.allowed)
         self.assertEqual(len(result.reasons), 4)
+
+
+class HeadShaBindingTest(unittest.TestCase):
+    def test_head_sha_required_and_well_formed(self):
+        for bad in (None, "", "  ", "xyz", "ABC1234", "abc1234\n", 123, [],
+                    "a" * 7, "a" * 39, "a" * 41, "A" * 40):
+            review = valid_review()
+            if bad is None:
+                del review["head_sha"]
+            else:
+                review["head_sha"] = bad
+            self.assertTrue(
+                any("head_sha" in e for e in validate_review(review)), bad
+            )
 
 
 if __name__ == "__main__":
