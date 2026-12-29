@@ -490,9 +490,108 @@ class Round3BlockersTest(unittest.TestCase):
             result = box.run_verify()
         finally:
             box.__exit__()
-        self.assertEqual(result["exit_code"], 124, result)
-        self.assertIn("INODE_LIMIT", result["limit_exceeded"])
+        # B1 rodada 4: quota rígida nr_inodes — ENOSPC do kernel
+        # (ou INODE_LIMIT do watchdog), nunca 500 inodes criados.
+        self.assertNotEqual(result["exit_code"], 0, result)
+        self.assertTrue(
+            "No space left" in result["log_tail"]
+            or "INODE_LIMIT" in (result["limit_exceeded"] or ""),
+            result)
         self.assertLess(result["duration_seconds"], 10)
+
+    def test_b1_concurrent_writers_rigid_quota(self):
+        # Escritores concorrentes em /work + /tmp: teto agregado
+        # é do tmpfs (size+nr_inodes), sem janela de poll.
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\n"
+            "python3 - <<'EOF'\n"
+            "import os\n"
+            "for w in range(16):\n"
+            "    if os.fork() == 0:\n"
+            "        base = '/tmp' if w % 2 else '/work'\n"
+            "        try:\n"
+            "            for i in range(50):\n"
+            "                open(f'{base}/w{w}_{i}', 'wb').write("
+            "b'x' * 200000)\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "        os._exit(0)\n"
+            "for _ in range(16):\n"
+            "    os.wait()\n"
+            "print('done')\n"
+            "EOF\n",
+            timeout_seconds=20, max_storage_bytes=4 * 1024 * 1024,
+            max_file_bytes=1024 * 1024)
+        try:
+            result = box.run_verify()
+            total = sum(
+                f.stat().st_blocks * 512
+                for f in box.worktree.rglob("*") if f.is_file())
+        finally:
+            box.__exit__()
+        self.assertLess(result["duration_seconds"], 10)
+        # Sync-back nunca traz mais que a quota p/ o host.
+        self.assertLessEqual(total, 4 * 1024 * 1024)
+
+    def test_b1_sync_back_persists_and_mirrors(self):
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\n"
+            "echo novo > criado.txt\n"
+            "rm hello.py\n"
+            "ln -s /etc/passwd escape\n")
+        try:
+            result = box.run_verify()
+            self.assertEqual(result["exit_code"], 0, result)
+            self.assertEqual(
+                (box.worktree / "criado.txt").read_text(), "novo\n")
+            self.assertFalse((box.worktree / "hello.py").exists())
+            # Symlink p/ fora não volta como symlink do host.
+            self.assertFalse((box.worktree / "escape").is_symlink())
+        finally:
+            box.__exit__()
+
+    def test_b2_scanner_traversal_capped(self):
+        # Flood de inodes no worktree: search_text para no teto
+        # de visitas, sem materializar todos os paths.
+        box = self._box_with_verify("#!/usr/bin/env bash\ntrue\n",
+                                    max_inodes=50)
+        try:
+            flood = box.worktree / "flood"
+            flood.mkdir()
+            for i in range(3000):
+                (flood / f"f{i}").write_text("agulha")
+            started = time.monotonic()
+            hits = box.search_text("agulha")
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertLessEqual(len(hits), 100)
+        finally:
+            box.__exit__()
+
+    def test_b3_cleanup_guaranteed_after_popen_failure(self):
+        # Exceção pós-Popen (info-fd/select): cleanup mata
+        # grupo+namespace e fecha fds, sem vazar sleep/fd.
+        import orchestrator.harness as harness
+        box = self._box_with_verify(
+            "#!/usr/bin/env bash\nsleep 30\n", timeout_seconds=20)
+        real_select = harness.select.select
+        calls = {"n": 0}
+
+        def boom(*a, **k):
+            calls["n"] += 1
+            raise RuntimeError("boom pos-popen")
+
+        fds_before = len(os.listdir("/proc/self/fd"))
+        harness.select.select = boom
+        try:
+            started = time.monotonic()
+            with self.assertRaises(RuntimeError):
+                box.run_verify()
+            self.assertLess(time.monotonic() - started, 10)
+        finally:
+            harness.select.select = real_select
+            box.__exit__()
+        self.assertLessEqual(
+            len(os.listdir("/proc/self/fd")), fds_before + 1)
 
     def test_b2_setsid_descendants_counted_and_killed(self):
         # setsid troca pgid/session: watchdog/kill por grupo não

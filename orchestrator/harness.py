@@ -11,7 +11,8 @@ shell livre, push ou merge.
 Sandbox: worktree git descartável; ``run_verify`` roda só o comando
 de verificação do perfil, com env limpo (sem segredos), timeout e
 teto de saída, sempre sob bubblewrap (namespaces, rede isolada,
-filesystem somente-leitura exceto o worktree em ``/work`` e ``/tmp``).
+filesystem somente-leitura exceto ``/work`` e ``/tmp``, subdirs
+do mesmo tmpfs de quota rígida size+nr_inodes via unshare).
 Sem bubblewrap, ``run_verify`` recusa (fail-closed, REV-002): código
 proposto pelo modelo nunca executa só com env limpo/rlimits.
 
@@ -201,31 +202,51 @@ class Sandbox:
         hits: list[str] = []
         assert self.worktree is not None
         root = self.worktree.resolve()
-        for path in sorted(self.worktree.rglob("*")):
-            # REV-006: symlink (arquivo ou diretório pai) nunca é
-            # seguido na busca — apontar p/ fora leria segredo do
-            # host só por conter o needle; idem .git e arquivo
-            # grande demais p/ varrer.
-            if ".git" in path.parts or path.is_symlink():
-                continue
+        # B2 rodada 4: traversal incremental com teto — rglob
+        # sorted materializava todos os paths em memória antes de
+        # olhar o primeiro (flood de inodes = OOM do host).
+        visited = 0
+        stack: list[Path] = [self.worktree]
+        while stack and len(hits) < 100:
+            current = stack.pop()
             try:
-                if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
-                    continue
-                resolved = path.resolve()
-                if root not in resolved.parents:
-                    continue
-                # Pai symlink dentro do worktree também não: o path
-                # lógico difere do resolvido.
-                if resolved.relative_to(root).as_posix() != \
-                        path.relative_to(self.worktree).as_posix():
-                    continue
-                text = path.read_text(encoding="utf-8", errors="ignore")
-            except (OSError, ValueError):
+                entries = os.scandir(current)
+            except OSError:
                 continue
-            if needle in text:
-                hits.append(str(path.relative_to(self.worktree)))
-            if len(hits) >= 100:
-                break
+            with entries:
+                for entry in entries:
+                    visited += 1
+                    if visited > self.max_inodes:
+                        return hits
+                    path = Path(entry.path)
+                    if ".git" in path.parts or entry.is_symlink():
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if len(stack) < self.max_inodes:
+                                stack.append(path)
+                            continue
+                        if not entry.is_file(follow_symlinks=False) or \
+                                entry.stat(
+                                    follow_symlinks=False
+                                ).st_size > MAX_FILE_BYTES:
+                            continue
+                        resolved = path.resolve()
+                        if root not in resolved.parents:
+                            continue
+                        if resolved.relative_to(root).as_posix() != \
+                                path.relative_to(
+                                    self.worktree).as_posix():
+                            continue
+                        text = path.read_text(
+                            encoding="utf-8", errors="ignore")
+                    except (OSError, ValueError):
+                        continue
+                    if needle in text:
+                        hits.append(
+                            str(path.relative_to(self.worktree)))
+                        if len(hits) >= 100:
+                            break
         return hits
 
     def write_file(self, rel: str, content: str) -> None:
@@ -352,131 +373,241 @@ class Sandbox:
             self, child_pid: int | None) -> tuple[int, int, bool]:
         """(bytes alocados, inodes, verificável) de /work + /tmp.
 
-        Soma ``st_blocks`` (alocado; sparse não conta como disco)
-        e entradas sem seguir symlink, parando cedo ao estourar
-        qualquer teto. Diretório ilegível (chmod 000) esconderia
-        conteúdo do watchdog: marca não-verificável e o chamador
-        mata fail-closed em vez de assumir zero.
+        B2 rodada 4: traversal incremental com teto rígido de
+        visitas — nada de ``list(scandir)`` nem stack sem limite:
+        flood de inodes não vira OOM do scanner no host. Para ao
+        estourar teto de bytes/inodes/visitas. Diretório ilegível
+        (chmod 000) esconderia conteúdo: não-verificável, e o
+        chamador mata fail-closed em vez de assumir zero.
         """
         roots: list[Path] = []
-        if self.worktree is not None:
-            roots.append(self.worktree)
         if child_pid is not None:
-            roots.append(Path(f"/proc/{child_pid}/root/tmp"))
+            roots = [Path(f"/proc/{child_pid}/root/work"),
+                     Path(f"/proc/{child_pid}/root/tmp")]
         total_bytes = 0
         total_inodes = 0
         verifiable = True
+        # Teto de visitas: acima disso já é INODE_LIMIT por
+        # construção; stack nunca passa do teto de inodes.
+        visit_cap = self.max_inodes + 1
         stack: list[Path] = list(roots)
         while stack:
             current = stack.pop()
             try:
-                entries = list(os.scandir(current))
+                entries = os.scandir(current)
             except FileNotFoundError:
-                continue  # /tmp some quando o namespace morre
+                continue  # some quando o namespace morre
             except OSError:
                 verifiable = False
                 continue
-            for entry in entries:
-                total_inodes += 1
-                try:
-                    st = entry.stat(follow_symlinks=False)
-                except OSError:
-                    verifiable = False
-                    continue
-                total_bytes += getattr(st, "st_blocks", 0) * 512
-                if total_bytes > self.max_storage_bytes or \
-                        total_inodes > self.max_inodes:
-                    return total_bytes, total_inodes, verifiable
-                try:
-                    if entry.is_dir(follow_symlinks=False):
-                        stack.append(Path(entry.path))
-                except OSError:
-                    verifiable = False
+            with entries:
+                for entry in entries:
+                    total_inodes += 1
+                    if total_inodes > visit_cap:
+                        return total_bytes, total_inodes, verifiable
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        verifiable = False
+                        continue
+                    total_bytes += getattr(st, "st_blocks", 0) * 512
+                    if total_bytes > self.max_storage_bytes or \
+                            total_inodes > self.max_inodes:
+                        return total_bytes, total_inodes, verifiable
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if len(stack) >= visit_cap:
+                                return (total_bytes,
+                                        total_inodes, False)
+                            stack.append(Path(entry.path))
+                    except OSError:
+                        verifiable = False
         return total_bytes, total_inodes, verifiable
+
+    # Sync seed/sync-back entre worktree do host e o tmpfs de
+    # quota, rodando no wrapper (fora do bwrap, código nosso).
+    # Espelha só arquivo regular/diretório (symlink do seed é
+    # recriado; symlink novo/alterado não volta), sem seguir
+    # symlink, sem .git, cópia em chunks. O teto rígido é do
+    # tmpfs: sync-back nunca traz mais que a quota.
+    _SYNC_SCRIPT = r"""
+import os, shutil, stat, sys
+src, dst = sys.argv[1], sys.argv[2]
+seen = set()
+stack = [(src, dst, "")]
+while stack:
+    sdir, ddir, rel = stack.pop()
+    os.makedirs(ddir, exist_ok=True)
+    with os.scandir(sdir) as entries:
+        for e in entries:
+            if not rel and e.name == ".git":
+                continue
+            r = f"{rel}/{e.name}" if rel else e.name
+            seen.add(r)
+            target = os.path.join(ddir, e.name)
+            if e.is_symlink():
+                link = os.readlink(e.path)
+                # Symlink absoluto ou p/ fora da árvore não
+                # espelha: sync-back nunca planta escape no host.
+                if os.path.isabs(link):
+                    continue
+                dest = os.path.normpath(
+                    os.path.join(os.path.dirname(r), link))
+                if dest.startswith(".."):
+                    continue
+                if os.path.islink(target) and \
+                        os.readlink(target) == link:
+                    continue
+                if os.path.lexists(target):
+                    if os.path.isdir(target) and \
+                            not os.path.islink(target):
+                        shutil.rmtree(target)
+                    else:
+                        os.unlink(target)
+                os.symlink(link, target)
+            elif e.is_dir(follow_symlinks=False):
+                if os.path.islink(target) or (
+                        os.path.lexists(target)
+                        and not os.path.isdir(target)):
+                    os.unlink(target)
+                stack.append((e.path, target, r))
+            elif e.is_file(follow_symlinks=False):
+                if os.path.isdir(target) and \
+                        not os.path.islink(target):
+                    shutil.rmtree(target)
+                with open(e.path, "rb") as fin, \
+                        open(target, "wb") as fout:
+                    shutil.copyfileobj(fin, fout, 262144)
+                shutil.copymode(e.path, target)
+            # especial (fifo/socket/device): não espelha
+# Remove do destino o que sumiu da origem (exceto .git).
+stack = [(dst, "")]
+while stack:
+    ddir, rel = stack.pop()
+    with os.scandir(ddir) as entries:
+        for e in entries:
+            if not rel and e.name == ".git":
+                continue
+            r = f"{rel}/{e.name}" if rel else e.name
+            if r not in seen:
+                if e.is_dir(follow_symlinks=False):
+                    shutil.rmtree(e.path)
+                else:
+                    os.unlink(e.path)
+            elif e.is_dir(follow_symlinks=False):
+                stack.append((e.path, r))
+"""
 
     def run_verify(self) -> dict[str, Any]:
         """Só o comando do perfil, sob bubblewrap ou nada (REV-002).
 
-        B2: saída em streaming com teto, rlimits e watchdog do
-        namespace PID inteiro (descendente ``setsid`` não escapa
-        das estatísticas nem do kill) + quota agregada de
-        armazenamento/inodes de /work + /tmp (tmpfs com --size
-        como teto duro, watchdog somando os dois lados).
+        B1 rodada 4: quota RÍGIDA de filesystem. /work e /tmp são
+        subdirs do MESMO tmpfs montado pelo wrapper em user+mount
+        namespace com ``size=`` + ``nr_inodes=`` — escrita
+        concorrente bate ENOSPC no kernel, sem janela de poll do
+        watchdog enchendo disco/RAM do host. Seed entra por sync
+        limitado pela quota; sync-back espelha o resultado (só
+        regular/dir, sem .git) também limitado pela quota.
+        Watchdog segue p/ processos/RSS/CPU/saída e p/ reportar
+        uso; sem unshare/bwrap/mount, recusa fail-closed.
+        B3 rodada 4: qualquer exceção pós-Popen (info-fd, select,
+        leitura) cai no finally que mata grupo+namespace, espera
+        o wrapper e fecha fds — nada vaza processo/fd.
         """
         self._check_tool("run_verify")
-        assert self.worktree is not None
-        if self.mode != "bubblewrap" or not shutil.which("bwrap"):
+        assert self.worktree is not None and self._tmp is not None
+        if self.mode != "bubblewrap" or not shutil.which("bwrap") \
+                or not shutil.which("unshare"):
             raise HarnessError(
-                "bubblewrap indisponível: run_verify recusado "
-                "(fail-closed, sem fallback de processo)")
+                "bubblewrap/unshare indisponível: run_verify "
+                "recusado (fail-closed, sem fallback de processo)")
         if self.max_storage_bytes < 1 or self.max_inodes < 1:
             raise HarnessError("quota de armazenamento inválida")
         command = self.profile.verify_command
         started = time.monotonic()
+        quota = Path(self._tmp.name) / "quota"
+        quota.mkdir(exist_ok=True)
         info_r, info_w = os.pipe()
-        argv = ["bwrap", "--unshare-all", "--die-with-parent",
-                "--info-fd", str(info_w),
-                "--ro-bind", "/usr", "/usr",
-                "--ro-bind", "/lib", "/lib",
-                "--ro-bind", "/lib64", "/lib64",
-                "--dev", "/dev",
-                "--size", str(self.max_storage_bytes),
-                "--tmpfs", "/tmp",
-                "--symlink", "usr/bin", "/bin",
-                "--bind", str(self.worktree), "/work",
-                "--chdir", "/work", "--clearenv",
-                "--setenv", "PATH", "/usr/bin:/bin",
-                "--setenv", "HOME", "/tmp",
-                "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
-                "/bin/bash", "-lc", command]
+        wrapper = (
+            'set -u; quota="$1"; worktree="$2"; size="$3"; '
+            'inodes="$4"; info="$5"; cmd="$6"; sync="$7"; '
+            'mount -t tmpfs -o "size=$size,nr_inodes=$inodes" '
+            'tmpfs "$quota" || { echo ORCH_QUOTA_MOUNT_FAILED; '
+            'exit 125; }; '
+            'mkdir -p "$quota/work" "$quota/tmp" || exit 125; '
+            'python3 -c "$sync" "$worktree" "$quota/work" || '
+            '{ echo ORCH_SEED_EXCEEDS_QUOTA; exit 125; }; '
+            'bwrap --unshare-all --die-with-parent '
+            '--info-fd "$info" '
+            '--ro-bind /usr /usr --ro-bind /lib /lib '
+            '--ro-bind /lib64 /lib64 --dev /dev '
+            '--symlink usr/bin /bin '
+            '--bind "$quota/work" /work '
+            '--bind "$quota/tmp" /tmp '
+            '--chdir /work --clearenv '
+            '--setenv PATH /usr/bin:/bin --setenv HOME /tmp '
+            '--setenv PYTHONDONTWRITEBYTECODE 1 '
+            '/bin/bash -lc "$cmd"; rc=$?; '
+            'python3 -c "$sync" "$quota/work" "$worktree" || '
+            '{ echo ORCH_SYNC_BACK_FAILED; exit 126; }; '
+            'exit "$rc"')
+        argv = ["unshare", "--user", "--map-root-user", "--mount",
+                "/bin/bash", "-c", wrapper, "orch-quota",
+                str(quota), str(self.worktree),
+                str(self.max_storage_bytes), str(self.max_inodes),
+                str(info_w), command, self._SYNC_SCRIPT]
         try:
             proc = subprocess.Popen(
-                argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                env={"PATH": "/usr/bin:/bin"}, start_new_session=True,
-                pass_fds=[info_w], preexec_fn=self._apply_rlimits)
+                argv, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                env={"PATH": "/usr/bin:/bin"},
+                start_new_session=True, pass_fds=[info_w],
+                preexec_fn=self._apply_rlimits)
         except BaseException:
             os.close(info_r)
             os.close(info_w)
             raise
-        os.close(info_w)
         pgid = proc.pid
-        # --info-fd entrega child-pid (pid 1 no host) e o inode do
-        # namespace PID antes do exec; sem isso não há contenção
-        # verificável de descendente setsid -> fail-closed.
         child_pid: int | None = None
         pid_namespace: int | None = None
-        info_buf = b""
-        os.set_blocking(info_r, False)
-        info_deadline = started + 5.0
-        while time.monotonic() < info_deadline:
-            ready, _, _ = select.select([info_r], [], [], 0.05)
-            if ready:
-                chunk = os.read(info_r, 4096)
-                if not chunk:
-                    break
-                info_buf += chunk
-                try:
-                    info = json.loads(info_buf)
-                except ValueError:
-                    continue
-                child_pid = int(info["child-pid"])
-                pid_namespace = int(info["pid-namespace"])
-                break
-            if proc.poll() is not None and not info_buf:
-                break
-        os.close(info_r)
         tail = bytearray()
         total = 0
         reason: str | None = None
-        if pid_namespace is None:
-            reason = "NAMESPACE_UNVERIFIABLE (sem --info-fd do bwrap)"
-        assert proc.stdout is not None
-        fd = proc.stdout.fileno()
-        os.set_blocking(fd, False)
-        deadline = started + self.timeout_seconds
-        last_storage_check = 0.0
         storage = (0, 0)
+        exit_code = 124
         try:
+            os.close(info_w)
+            info_w = -1
+            # --info-fd: child-pid + inode do namespace PID antes
+            # do exec; sem isso não há contenção verificável de
+            # descendente setsid -> fail-closed.
+            info_buf = b""
+            os.set_blocking(info_r, False)
+            info_deadline = started + 10.0
+            while time.monotonic() < info_deadline:
+                ready, _, _ = select.select([info_r], [], [], 0.05)
+                if ready:
+                    chunk = os.read(info_r, 4096)
+                    if not chunk:
+                        break
+                    info_buf += chunk
+                    try:
+                        info = json.loads(info_buf)
+                    except ValueError:
+                        continue
+                    child_pid = int(info["child-pid"])
+                    pid_namespace = int(info["pid-namespace"])
+                    break
+                if proc.poll() is not None and not info_buf:
+                    break
+            if pid_namespace is None:
+                reason = ("NAMESPACE_UNVERIFIABLE (sem --info-fd "
+                          "do bwrap ou setup de quota falhou)")
+            assert proc.stdout is not None
+            fd = proc.stdout.fileno()
+            os.set_blocking(fd, False)
+            deadline = started + self.timeout_seconds
+            last_storage_check = 0.0
             while reason is None:
                 now = time.monotonic()
                 if now >= deadline:
@@ -521,17 +652,18 @@ class Sandbox:
                         reason = ("STORAGE_UNVERIFIABLE (diretório "
                                   "ilegível esconde /work ou /tmp)")
                         break
-                    if used > self.max_storage_bytes:
-                        reason = (f"STORAGE_LIMIT {used} > "
+                    if used >= self.max_storage_bytes:
+                        reason = (f"STORAGE_LIMIT {used} >= "
                                   f"{self.max_storage_bytes} bytes "
-                                  "(/work + /tmp)")
+                                  "(/work + /tmp, quota tmpfs)")
                         break
-                    if inodes > self.max_inodes:
-                        reason = (f"INODE_LIMIT {inodes} > "
-                                  f"{self.max_inodes} (/work + /tmp)")
+                    if inodes >= self.max_inodes:
+                        reason = (f"INODE_LIMIT {inodes} >= "
+                                  f"{self.max_inodes} "
+                                  "(/work + /tmp, quota tmpfs)")
                         break
-            # Drena saída já disponível sem bloquear em descendente
-            # que segurou o pipe.
+            # Drena saída já disponível sem bloquear em
+            # descendente que segurou o pipe.
             while True:
                 ready, _, _ = select.select([fd], [], [], 0)
                 if not ready:
@@ -550,25 +682,11 @@ class Sandbox:
                     reason = (f"OUTPUT_LIMIT {total} > "
                               f"{self.max_output_bytes} bytes")
                     break
-            # Escrita rápida + exit entre polls não escapa: confere
-            # /work (persiste) antes de aceitar o resultado; /tmp
-            # já morreu com o namespace se o bwrap saiu.
-            if reason is None:
-                used, inodes, verifiable = self._storage_usage(child_pid)
-                storage = (used, inodes)
-                if not verifiable:
-                    reason = ("STORAGE_UNVERIFIABLE (diretório "
-                              "ilegível esconde /work ou /tmp)")
-                elif used > self.max_storage_bytes:
-                    reason = (f"STORAGE_LIMIT {used} > "
-                              f"{self.max_storage_bytes} bytes "
-                              "(/work + /tmp)")
-                elif inodes > self.max_inodes:
-                    reason = (f"INODE_LIMIT {inodes} > "
-                              f"{self.max_inodes} (/work + /tmp)")
         finally:
-            # Contenção: nenhum descendente sobrevive ao verify,
-            # nem setsid desanexado após exit normal do comando.
+            # B3: cleanup garantido pós-Popen, qualquer exceção:
+            # mata grupo + namespace inteiro (setsid incluso),
+            # espera o wrapper (sync-back limitado pela quota) e
+            # fecha fds. Segunda passada p/ quem nasceu no kill.
             try:
                 os.killpg(pgid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
@@ -580,14 +698,19 @@ class Sandbox:
                 proc.kill()
                 self._kill_namespace(pid_namespace)
                 exit_code = proc.wait()
-            # Segunda passada: membro que nasceu durante o kill.
             self._kill_namespace(pid_namespace)
-            proc.stdout.close()
+            if info_w >= 0:
+                os.close(info_w)
+            os.close(info_r)
+            if proc.stdout is not None:
+                proc.stdout.close()
         out = tail.decode(errors="replace")
         if reason is None and exit_code in (-signal.SIGXCPU,
                                             128 + signal.SIGXCPU):
             reason = f"CPU_LIMIT {self.cpu_seconds}s (RLIMIT_CPU)"
         if reason is not None:
+            # Setup de quota falhou antes do bwrap: exit do
+            # wrapper já é fail-closed; mantém 124 do watchdog.
             exit_code = 124
             out += f"\n{reason} (namespace morto)"
         return {"exit_code": exit_code, "sandbox_mode": self.mode,
@@ -605,7 +728,6 @@ class Sandbox:
                            "max_storage_bytes": self.max_storage_bytes,
                            "max_inodes": self.max_inodes},
                 "log_tail": out[-MAX_OUTPUT_CHARS:]}
-
 
 # -- transporte Gemini ----------------------------------------------
 # transport(model, prompt, max_output_tokens) -> (status, payload, headers)

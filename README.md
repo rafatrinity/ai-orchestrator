@@ -122,9 +122,10 @@ filesystem somente-leitura exceto worktree/`/tmp`, env limpo sem
 segredos, timeout, saída em streaming com teto, rlimits de
 CPU/memória, watchdog do namespace PID inteiro — descendente
 `setsid` conta nas estatísticas, morre no kill e nenhum
-descendente sobrevive ao verify — e quota agregada de
-armazenamento/inodes de `/work` + `/tmp`, com tmpfs `--size`
-como teto duro);
+descendente sobrevive ao verify — e quota agregada RÍGIDA de
+armazenamento/inodes: `/work` + `/tmp` subdirs do mesmo tmpfs
+`size=` + `nr_inodes=` via unshare, ENOSPC no kernel sem janela
+de poll, sync-back limitado pela quota);
 sem bubblewrap, `run_verify` recusa
 (fail-closed, sem fallback de processo). CLI supervisionada (GitHub ainda fake, sem
 push): `ai-orchestrator-mission run m1 --gemini --repo-path .`

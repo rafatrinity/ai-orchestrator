@@ -203,7 +203,15 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     somando bytes alocados/inodes dos dois lados, diretório
     ilegível é não-verificável e mata fail-closed — arquivo
     individual abaixo do `RLIMIT_FSIZE` não enche disco/RAM em
-    agregado), sempre
+    agregado; rodada 4: quota é RÍGIDA de filesystem — `/work`
+    e `/tmp` são subdirs do mesmo tmpfs montado pelo wrapper em
+    user+mount namespace com `size=` + `nr_inodes=`, escrita
+    concorrente bate ENOSPC no kernel sem janela de poll, seed/
+    sync-back espelham só regular/dir sem `.git` e sem symlink
+    p/ fora, limitados pela quota; scanner de storage/busca é
+    incremental com teto de visitas, sem materializar paths;
+    exceção pós-Popen cai em cleanup garantido que mata
+    grupo+namespace, espera e fecha fds), sempre
     sob bubblewrap (rede isolada, FS
     somente-leitura exceto worktree/`/tmp`); sem bubblewrap,
     recusa fail-closed — sem fallback de processo. Famílias/rodada/head do review vêm do motor,
