@@ -54,7 +54,7 @@ ainda não existe e exige o App porteiro — ver ADR 0002.
 
 O provider gateway (`orchestrator/providers.py`) decide qual canal
 (provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
-a chamada: estado persistido no store (schema v5), seleção por
+a chamada: estado persistido no store (schema v6), seleção por
 capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe
@@ -75,7 +75,7 @@ da chamada; `head_sha` é sempre SHA completo de 40 hex.
 issue → autor (gateway) → branch/PR idempotentes → CI no head →
 revisor de família distinta → review estruturado → gate, terminando
 em `READY_TO_MERGE` **sem merge** (merge segue exigindo autorização
-humana). Estado da missão persiste no store (schema v5);
+humana). Estado da missão persiste no store (schema v6);
 checkpoints de autor (antes dos efeitos externos), bruto de
 review (antes de outcome/CI) e de review (atômico com
 gate+rodada) fazem retomar após interrupção sem
@@ -84,15 +84,51 @@ CI é reconsultado no head antes do revisor e do gate; rodada de
 review só conta quando o review conclui. Custo por missão (rodadas,
 requests, tokens, tempo manual/decorrido) sai no `inspect`.
 `WAITING_REVIEWER`, cooldown com reroteamento, `WAITING_AUTH` e
-teto de orçamento são representados. Nesta fatia só o adaptador
-fake roda (`--fake` obrigatório); adaptador real/sandbox é a #4 e
-missão real pequena é critério restante da #16:
+teto de orçamento são representados. Missão real pequena segue
+critério restante da #16:
 
 ```bash
 ai-orchestrator-mission create m1 --fake --issue 16
 ai-orchestrator-mission run m1 --fake
 ai-orchestrator-mission inspect m1 --fake
 ```
+
+## Harness Gemini API + sandbox (issue #4)
+
+`orchestrator/harness.py`: adaptador Gemini API real
+(`gemini-4-hydrogen`, free tier; chave só pelo cofre, surrogate —
+nunca em código/log/env), usage real (`usageMetadata`) reconciliado
+no orçamento — usage ausente/inválido não é zero: a reserva
+autorizada vale. Cada chamada pede autorização ao motor antes de
+sair (`authorize_call`: a reserva inicial já autoriza a 1ª
+chamada e só o delta acima dela é cobrado; seguintes, integral),
+`maxOutputTokens` imposto; sem teto, não chama), 429→quota com
+retry-after, 401/403→auth. O agente
+propõe arquivos em JSON; quem impõe permissão é o código das
+ferramentas (allowlist `tools.allowed` do perfil:
+`read_file`/`search_text`/`write_file`/`run_verify`), com deny de
+governança (`AGENTS.md`, `orchestrator.yml`, `.github/workflows/*`,
+`.orchestrator/review.json`) sobre o path canonicalizado e o destino
+resolvido (symlink de pai não fura), busca sem seguir symlink, path
+só dentro do worktree descartável
+e conteúdo de issue/diff tratado como dado não confiável. Sem shell
+livre, push ou merge. Auto-verificação de 1–2 rodadas roda o verify
+do perfil no sandbox e corrige com o log; verify que não fica verde
+é outcome distinto `verify_failed` (sem PR/review), com evidência
+(diff, log, verificado/não verificado, riscos) registrada na missão
+e entregue ao revisor, separada da revisão cruzada.
+Sandbox: bubblewrap obrigatório (namespaces, rede isolada,
+filesystem somente-leitura exceto worktree/`/tmp`, env limpo sem
+segredos, timeout, saída em streaming com teto, rlimits de
+CPU/memória, watchdog do namespace PID inteiro — descendente
+`setsid` conta nas estatísticas, morre no kill e nenhum
+descendente sobrevive ao verify — e quota agregada RÍGIDA de
+armazenamento/inodes: `/work` + `/tmp` subdirs do mesmo tmpfs
+`size=` + `nr_inodes=` via unshare, ENOSPC no kernel sem janela
+de poll, sync-back limitado pela quota);
+sem bubblewrap, `run_verify` recusa
+(fail-closed, sem fallback de processo). CLI supervisionada (GitHub ainda fake, sem
+push): `ai-orchestrator-mission run m1 --gemini --repo-path .`
 
 ## Decisões
 

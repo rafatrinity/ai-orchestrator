@@ -164,9 +164,59 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     libera, sem rechamar; "inexistente" nunca é assumido como já
     reconciliado. CI é reconsultado no head
     antes do revisor e antes de fechar o gate. `head_sha` do `inspect` vem só da
-    tarefa no store. Fatia atual é fake
-    (`--fake` obrigatório); adaptador real/sandbox é a #4, sem
-    fingir proveniência nem autonomia.
+    tarefa no store. Sem fingir proveniência nem autonomia.
+
+16. **Harness API + sandbox (issue #4).** Adaptador Gemini real
+    (`orchestrator/harness.py`, modelo free registrado, chave só
+    pelo cofre/surrogate, usage real reconciliado — ausente/
+    inválido não é zero, a reserva autorizada vale —, quota/auth
+    mapeados) com auto-verificação de 1–2 rodadas registrada
+    separadamente da revisão cruzada. Nenhuma chamada de API sai
+    sem autorização do motor por chamada (`authorize_call` no
+    gateway: a reserva inicial do `acquire` já autoriza a 1ª
+    chamada — primeira autorização só cobra atomicamente o delta
+    acima do pior caso reservado, seguintes cobram integral;
+    orçamento de 1 request chama uma vez), reserva atômica de pior caso,
+    `maxOutputTokens` imposto, teto de requests por papel; sem
+    autorização/teto, não chama; reserva viva anterior à schema
+    v6 migra com `authorized_calls=1` — pode já ter consumido
+    chamada sem `authorize_call`, e a próxima não vira "1ª"
+    subcobrada). Verify que não fica verde é
+    outcome distinto `verify_failed` (sem PR/review), com
+    evidência registrada na missão e entregue ao revisor. Ferramentas só da allowlist
+    `tools.allowed` do perfil, impostas no código: conteúdo de
+    issue/PR/diff/log é dado não confiável e não concede
+    ferramenta nem muda regra; deny de governança (`AGENTS.md`,
+    `orchestrator.yml`, `.github/workflows/*`,
+    `.orchestrator/review.json`) sobre path canonicalizado e
+    destino resolvido (segmento `..`/`.`/barra dupla e symlink de
+    pai não furam), busca sem seguir symlink, path só no worktree
+    descartável, sem shell livre/push/merge. `run_verify` roda só
+    o comando do perfil, env limpo sem segredos, timeout, saída
+    em streaming com teto de bytes (kill do grupo ao estourar),
+    rlimits de CPU/memória/arquivo e watchdog do namespace PID
+    inteiro (processos/RSS/CPU via /proc pelo inode do namespace
+    do `--info-fd` — descendente `setsid` não escapa das
+    estatísticas nem do kill, e nenhum descendente sobrevive ao
+    verify) + quota agregada de armazenamento/inodes de
+    `/work` + `/tmp` (tmpfs com `--size` como teto duro, watchdog
+    somando bytes alocados/inodes dos dois lados, diretório
+    ilegível é não-verificável e mata fail-closed — arquivo
+    individual abaixo do `RLIMIT_FSIZE` não enche disco/RAM em
+    agregado; rodada 4: quota é RÍGIDA de filesystem — `/work`
+    e `/tmp` são subdirs do mesmo tmpfs montado pelo wrapper em
+    user+mount namespace com `size=` + `nr_inodes=`, escrita
+    concorrente bate ENOSPC no kernel sem janela de poll, seed/
+    sync-back espelham só regular/dir sem `.git` e sem symlink
+    p/ fora, limitados pela quota; scanner de storage/busca é
+    incremental com teto de visitas, sem materializar paths;
+    exceção pós-Popen cai em cleanup garantido que mata
+    grupo+namespace, espera e fecha fds), sempre
+    sob bubblewrap (rede isolada, FS
+    somente-leitura exceto worktree/`/tmp`); sem bubblewrap,
+    recusa fail-closed — sem fallback de processo. Famílias/rodada/head do review vêm do motor,
+    nunca do modelo. CLI `--gemini` é supervisionada: GitHub segue
+    fake até cliente real/App (#5/#16).
 
 ## Autonomia e merge (estado atual)
 

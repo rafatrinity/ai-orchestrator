@@ -9,7 +9,7 @@ Idempotência externa: branch/PR/comentário são ``ensure_*``/
 ``comment_once`` por chave determinística (branch da missão, marker
 do passo); transições usam ``run_id`` determinístico por passo.
 Interromper entre efeito externo e transição e retomar não duplica
-PR nem comentário. Estado da missão persiste no store (schema v5).
+PR nem comentário. Estado da missão persiste no store (schema v6).
 """
 
 from __future__ import annotations
@@ -43,7 +43,10 @@ class AuthorResult:
     outcome: str = "success"  # success|quota|auth|timeout|error
     retry_after_seconds: float | None = None
     actual_requests: int = 1
-    actual_tokens: int = 1000
+    actual_tokens: int | None = 1000  # None = usage desconhecido; reserva vale
+    # Evidência do harness (#4): auto-verificação separada da revisão
+    # cruzada, diff, verificado/não verificado, riscos, sandbox.
+    evidence: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,7 @@ class ReviewResult:
     outcome: str = "success"
     retry_after_seconds: float | None = None
     actual_requests: int = 1
-    actual_tokens: int = 1000
+    actual_tokens: int | None = 1000  # None = usage desconhecido
 
 
 class GitHubClient(Protocol):
@@ -304,7 +307,7 @@ class MissionRunner:
             "next_available_at", "notify_human", "manual_seconds",
             "started_at", "steps", "retryable",
             "pending_author", "pending_review", "pending_review_raw",
-            "failed_channels")}
+            "failed_channels", "evidence")}
         data["blocked_reason"] = None
         handler = {
             TaskState.PROPOSED: lambda: self._advance(task_id, data, TaskState.CONSENSUS),
@@ -349,6 +352,14 @@ class MissionRunner:
             return self._blocked(task_id, data,
                                  f"orçamento esgotado: {exc}", notify=True)
 
+    def _authorize_call(self, selection):
+        """Callback p/ adaptador pedir reserva por chamada (REV-003)."""
+        def authorize(*, cost_tokens: int) -> None:
+            self.gateway.authorize_call(
+                selection.lease_id, cost_requests=1,
+                cost_tokens=cost_tokens)
+        return authorize
+
     def _no_adapter(self, task_id, data, selection, channel):
         # REV-002: sem adaptador, nada foi chamado — reconcilia a
         # reserva a zero antes de liberar, senão o orçamento fica
@@ -370,7 +381,7 @@ class MissionRunner:
             self.gateway.record_outcome(
                 channel.channel_id, "error",
                 lease_id=selection.lease_id, actual_rounds=0,
-                actual_requests=1, actual_tokens=1000)
+                actual_requests=None, actual_tokens=None)
         except GatewayError:
             self.gateway.release(selection.lease_id)
         self._mark_failed(data, "review" if role == "revisor" else "author", channel.channel_id)
@@ -407,16 +418,31 @@ class MissionRunner:
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
             return self._no_adapter(task_id, data, selection, channel)
+        mission = self.store.get_mission(task_id)
+        try:
+            issue = self.github.get_issue(
+                self.profile.repository, mission["issue_number"])
+        except Exception:
+            issue = {"number": mission["issue_number"]}
         ctx = {"task_id": task_id, "round": data["round"],
-               "issue_number": self.store.get_mission(task_id)["issue_number"],
-               "review": data.get("review")}
+               "issue_number": mission["issue_number"], "issue": issue,
+               "branch": data.get("branch"),
+               "review": data.get("review"),
+               "evidence": data.get("evidence"),
+               "authorize_call": self._authorize_call(selection)}
         try:
             result = adapter.author(ctx)
         except Exception as exc:  # adaptador fora do contrato
             return self._adapter_error(
                 task_id, data, selection, channel, "autor", exc)
         self.gateway.record_outcome(
-            channel.channel_id, result.outcome, lease_id=selection.lease_id,
+            channel.channel_id,
+            # verify_failed/budget_exceeded são outcomes da missão;
+            # p/ breaker a chamada em si foi success/error.
+            {"verify_failed": "success",
+             "budget_exceeded": "error"}.get(result.outcome,
+                                             result.outcome),
+            lease_id=selection.lease_id,
             retry_after_seconds=result.retry_after_seconds,
             actual_rounds=0,
             actual_requests=result.actual_requests,
@@ -428,6 +454,20 @@ class MissionRunner:
             self._transition(task_id, TaskState.WAITING_AUTH)
             return self._blocked(task_id, data,
                                  "canal do autor DEGRADED_AUTH", notify=True)
+        if result.outcome == "verify_failed":
+            # REV-005: verify falho não é sucesso nem PR: evidência
+            # (auto-verificação/diff/log) fica na missão p/ revisor/
+            # humano, canal não é reselecionado nesta rodada.
+            data.update(author_family=channel.family,
+                        author_channel=channel.channel_id,
+                        evidence=result.evidence)
+            self._mark_failed(data, "author", channel.channel_id)
+            self._save(task_id, data)
+            return self._blocked(
+                task_id, data,
+                "autor verify_failed: auto-verificação não ficou verde; "
+                "evidência registrada, sem PR/review",
+                retryable=True)
         if result.outcome != "success":
             if result.outcome in ("error", "timeout"):
                 self._mark_failed(data, "author", channel.channel_id)
@@ -440,6 +480,7 @@ class MissionRunner:
         # REV-003: checkpoint ANTES de qualquer efeito externo.
         pending = {"round": data["round"], "head_sha": result.head_sha,
                    "summary": result.summary,
+                   "evidence": result.evidence,
                    "author_family": channel.family,
                    "author_channel": channel.channel_id}
         data.update(author_family=channel.family,
@@ -463,7 +504,8 @@ class MissionRunner:
             f"{pending['round']}: {pending['summary']}")
         if self.after_external:
             self.after_external("author_pr")
-        data.update(pr_number=pr["number"], head_sha=pending["head_sha"])
+        data.update(pr_number=pr["number"], head_sha=pending["head_sha"],
+                    evidence=pending.get("evidence"))
         self._save(task_id, data)
         self._transition(task_id, TaskState.CI_PENDING,
                          head_sha=pending["head_sha"])
@@ -572,10 +614,19 @@ class MissionRunner:
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
             return self._no_adapter(task_id, data, selection, channel)
+        mission = self.store.get_mission(task_id)
+        try:
+            issue = self.github.get_issue(
+                self.profile.repository, mission["issue_number"])
+        except Exception:
+            issue = {"number": mission["issue_number"]}
         ctx = {"task_id": task_id, "round": data["round"],
-               "head_sha": data["head_sha"],
+               "head_sha": data["head_sha"], "issue": issue,
+               "diff": (data.get("evidence") or {}).get("diff", ""),
+               "evidence": data.get("evidence"),
                "author_family": data["author_family"],
-               "reviewer_family": channel.family}
+               "reviewer_family": channel.family,
+               "authorize_call": self._authorize_call(selection)}
         try:
             result = adapter.review(ctx)
         except Exception as exc:  # adaptador fora do contrato
@@ -607,7 +658,9 @@ class MissionRunner:
             # REV-001: rodada só consumida em review concluído;
             # falha reconcilia actual_rounds=0.
             self.gateway.record_outcome(
-                raw["channel_id"], raw["outcome"],
+                raw["channel_id"],
+                {"budget_exceeded": "error"}.get(raw["outcome"],
+                                                 raw["outcome"]),
                 lease_id=raw["lease_id"],
                 retry_after_seconds=raw.get("retry_after_seconds"),
                 actual_rounds=actual_rounds,
@@ -773,15 +826,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", default="orchestrator.yml")
     parser.add_argument("--issue", type=int, default=16)
     parser.add_argument("--fake", action="store_true",
-                        help="obrigatório nesta fatia; adaptador real é #4")
+                        help="adaptadores fake (skeleton #16)")
+    parser.add_argument("--gemini", action="store_true",
+                        help="autor Gemini API real (#4); GitHub segue "
+                             "fake supervisionado, sem push/merge")
+    parser.add_argument("--repo-path", default=".",
+                        help="checkout local p/ worktree do harness")
     args = parser.parse_args(argv)
-    if not args.fake:
-        parser.error("só --fake nesta fatia; adaptador real é a issue #4")
+    if args.fake == args.gemini:
+        parser.error("escolha exatamente um: --fake ou --gemini")
     profile = load_profile(args.profile)
     db = Path(args.db) if args.db else Path(
         "~/.local/state/ai-orchestrator/state.sqlite3").expanduser()
     runner, github, fake_path = _fake_runner(
         db, args.profile, args.issue, profile.repository)
+    if args.gemini:
+        from .harness import GeminiAdapter
+        runner.gateway.register_channel(
+            "gemini-api", provider="gemini", model="gemini-4-hydrogen",
+            channel="api", family="google",
+            capabilities=["code", "review"])
+        # Autor real: fake-google fora; revisor fake-anthropic fica
+        # como família distinta supervisionada até outro adaptador real.
+        runner.gateway.set_disabled("fake-google", True)
+        runner.adapters["gemini-api"] = GeminiAdapter(
+            repo_path=Path(args.repo_path), profile=profile)
     try:
         if args.command == "create":
             result = runner.create(args.task_id, profile.repository, args.issue)

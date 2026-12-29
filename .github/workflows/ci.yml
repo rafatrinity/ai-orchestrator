@@ -18,6 +18,13 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check ".[dev]"
+      # Sandbox monta tmpfs de quota (size+nr_inodes) em
+      # user+mount namespace via unshare; o AppArmor do runner
+      # Ubuntu bloqueia userns sem profile (bwrap tem, unshare
+      # não). Relaxa só neste job efêmero p/ o teste provar a
+      # quota rígida; sem isso run_verify recusa fail-closed.
+      - name: Allow unprivileged user namespaces (sandbox quota)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Verify
         run: ./scripts/verify.sh
       - name: Clean install (venv novo, entrypoints)

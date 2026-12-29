@@ -825,6 +825,87 @@ class ProviderGateway:
             )
             return cur.rowcount == 1
 
+    def authorize_call(
+        self, lease_id: str, *, cost_requests: int = 1,
+        cost_tokens: int = 0, now: float | None = None,
+    ) -> dict[str, Any]:
+        """Autoriza UMA chamada sob uma lease viva.
+
+        REV-003 PR #27: adaptador multi-chamada (auto-verificação)
+        não pode gastar além da reserva inicial do acquire. Cada
+        chamada pede autorização ao motor antes de sair: orçamento
+        da tarefa e rate-limit do canal são conferidos e a reserva
+        cresce atomicamente; sem teto, BudgetExceeded/GatewayError
+        e nada é consumido.
+        """
+        ts = self._now(now)
+        lease_id = _nonempty(lease_id, field="lease_id")
+        costs = {
+            "rounds": 0,
+            "requests": _nonnegative_int(cost_requests,
+                                         field="cost_requests"),
+            "tokens": _nonnegative_int(cost_tokens, field="cost_tokens"),
+        }
+        if costs["requests"] < 1:
+            raise GatewayError("authorize_call consome pelo menos 1 request")
+        with self._write():
+            lease = self._conn.execute(
+                "SELECT channel_id, probe, expires_at FROM provider_leases"
+                " WHERE lease_id = ?", (lease_id,)).fetchone()
+            if lease is None or lease["probe"] != 0:
+                raise GatewayError(f"lease inexistente/de probe: {lease_id!r}")
+            if float(lease["expires_at"]) <= ts:
+                raise GatewayError(f"lease expirada: {lease_id!r}")
+            reservation = self._conn.execute(
+                "SELECT * FROM budget_reservations WHERE lease_id = ?",
+                (lease_id,)).fetchone()
+            if reservation is None:
+                raise GatewayError(
+                    f"sem reserva de orçamento para a lease {lease_id!r}")
+            if reservation["reconciled_at"] is not None:
+                raise GatewayError(
+                    f"lease {lease_id!r} já reconciliada; chamada nova"
+                    " exige acquire novo")
+            # B1 rodada 2: a reserva inicial do acquire JÁ é a
+            # autorização da primeira chamada (1 request + tokens
+            # estimados). Cobrar a 1ª chamada de novo duplicava a
+            # reserva e orçamento de 1 request nunca chamava.
+            # Primeira autorização só cobra o delta acima do pior
+            # caso já reservado; seguintes cobram integral.
+            first = int(reservation["authorized_calls"]) == 0
+            delta = {
+                "rounds": 0,
+                "requests": 0 if first else costs["requests"],
+                "tokens": (max(0, costs["tokens"]
+                               - int(reservation["reserved_tokens"]))
+                           if first else costs["tokens"]),
+            }
+            row = self._require_row(lease["channel_id"])
+            blocked = self._rate_blocked_until(
+                row, ts, delta["requests"], delta["tokens"])
+            if blocked is not None:
+                raise GatewayError(
+                    "rate-limit do canal bloqueia a chamada"
+                    f" (libera em {blocked})")
+            budget = self._consume_budget_locked(
+                reservation["task_id"], delta, ts)
+            self._conn.execute(
+                "UPDATE budget_reservations SET"
+                " reserved_requests = reserved_requests + ?,"
+                " reserved_tokens = reserved_tokens + ?,"
+                " authorized_calls = authorized_calls + 1"
+                " WHERE lease_id = ?",
+                (delta["requests"], delta["tokens"], lease_id))
+            self._record_usage_locked(
+                lease["channel_id"], delta["requests"],
+                delta["tokens"], ts)
+            self._event(lease["channel_id"], "call_authorized", ts,
+                        {"lease_id": lease_id, "costs": dict(costs),
+                         "delta": dict(delta), "first_call": first})
+            return {"lease_id": lease_id, "costs": dict(costs),
+                    "delta": dict(delta), "first_call": first,
+                    "remaining": budget.remaining}
+
     # -- circuit breaker ----------------------------------------------
 
     def record_outcome(
