@@ -4,7 +4,7 @@
   "reviewer_family": "google",
   "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "141496f7d1f21aac465c2e276461dc43f7d56940",
+  "head_sha": "6aa750d3a3fba3e8b44a45954eb9e214123d341c",
   "items": [
     {
       "id": "REV-001",
@@ -75,6 +75,16 @@
       "suggested_fix": "Adicionar LICENSE oficial e declarar no pyproject/docs",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "141496f7d1f21aac465c2e276461dc43f7d56940"
+    },
+    {
+      "id": "REV-008",
+      "severity": "IMPROVEMENT",
+      "category": "process",
+      "location": "orchestrator/review.py",
+      "description": "Teto de rodadas 3->5 por decisão de Rafael 2026-12-29: nits+LICENSE tardia estouraram sem impasse; escalação continua",
+      "suggested_fix": "MAX_REVIEW_ROUNDS=5, perfil limitado pelo teto, ADR 0002 §8, testes round 4/5 ok e 6 rejeita",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "6aa750d3a3fba3e8b44a45954eb9e214123d341c"
     }
   ]
 }
