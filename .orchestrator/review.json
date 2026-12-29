@@ -1,1 +1,80 @@
-{"author_family":"anthropic","docs_sync":"SYNCED","items":[],"reviewer_family":"google","round":1,"verdict":"CHANGES_REQUESTED"}
+{
+  "verdict": "CHANGES_REQUESTED",
+  "author_family": "anthropic",
+  "reviewer_family": "google",
+  "round": 2,
+  "docs_sync": "SYNCED",
+  "head_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69",
+  "items": [
+    {
+      "id": "REV-001",
+      "severity": "BLOCKER",
+      "category": "gate",
+      "location": "orchestrator/store.py transition",
+      "description": "Bypass: SHA divergente reusava gate True antigo e sobrescrevia head",
+      "suggested_fix": "GuardRejected se head informado difere do conhecido em alvo gated",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69"
+    },
+    {
+      "id": "REV-002",
+      "severity": "BLOCKER",
+      "category": "gate",
+      "location": "orchestrator/store.py create_task/transition",
+      "description": "head_sha vazio/espaços burlava RETEST e apagava head conhecido",
+      "suggested_fix": "Validar head não vazio em toda escrita; guard com head válido",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69"
+    },
+    {
+      "id": "REV-003",
+      "severity": "IMPROVEMENT",
+      "category": "store",
+      "location": "orchestrator/store.py gate_records",
+      "description": "Sem triggers append-only nem evento ao registrar gate",
+      "suggested_fix": "Triggers anti-UPDATE/DELETE + evento gate_recorded transacional",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69"
+    },
+    {
+      "id": "REV-004",
+      "severity": "IMPROVEMENT",
+      "category": "validation",
+      "location": "orchestrator/store.py record_gate/acquire_lock",
+      "description": "record_gate sem formato de SHA; lock aceitava resource/owner vazios",
+      "suggested_fix": "SHA 7-40 hex; resource/owner não vazios",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69"
+    },
+    {
+      "id": "REV-005",
+      "severity": "IMPROVEMENT",
+      "category": "gate",
+      "location": ".orchestrator/review.json",
+      "description": "Aprovação antiga passava em commit novo sem vínculo de SHA",
+      "suggested_fix": "head_sha obrigatório; CLI/workflow comparam com head real",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69"
+    },
+    {
+      "id": "REV-006",
+      "severity": "NIT",
+      "category": "ci",
+      "location": ".github/workflows",
+      "description": "Job verify duplicado entre ci.yml e review-gate.yml",
+      "suggested_fix": "review-gate como job dependente no ci.yml",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69"
+    },
+    {
+      "id": "REV-007",
+      "severity": "NIT",
+      "category": "store",
+      "location": "orchestrator/store.py migrate",
+      "description": "executescript com commit implícito na migração",
+      "suggested_fix": "Instruções uma a uma em transação explícita",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "2fd3fd71acaa82f7bbe996c1ca912b56e2e8ac69"
+    }
+  ]
+}
