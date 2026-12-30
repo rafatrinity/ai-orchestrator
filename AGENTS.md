@@ -361,6 +361,37 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     externo e escrita de executor obsoleto — save, transição e
     checkpoint de review — é recusada na mesma transação.
 
+20. **Pré-missão real (issue #41, review geral 3).** Autor Gemini
+    API não é cego: prompt leva árvore do worktree e `ctx["review"]`
+    em rodada >1, e o modelo lê o repo por tool-loop allowlisted
+    (`list_files`/`read_file`/`search_text`, só leitura, só
+    worktree do sandbox, tetos de chamadas/resultados, cada
+    chamada autorizada pelo motor) — ferramenta fora da allowlist
+    vira erro devolvido, nunca execução; sem shell/host/credencial.
+    `_build_tree` parte da árvore da base e aplica o worktree:
+    arquivo rastreado que casa com `.gitignore` nunca some do
+    commit, novo ignorado fica fora, tracked ausente é deleção;
+    diff não persiste objetos no `.git` compartilhado (só commit).
+    Rodada 1 do PR #42: teto de tool-loop é por operação (lote
+    não fura), `read_file` abre com `O_NOFOLLOW` por componente
+    (symlink final/pai nunca seguido), gitlink/submódulo é
+    preservado como placeholder e remoção/conversão bloqueia, e
+    `list_files` sinaliza truncamento (`truncated`/`reason`).
+    Rodada 2: conteúdo dentro do placeholder de gitlink bloqueia
+    (nunca descartado em silêncio) e `OSError` de corrida em
+    `list_files` (iteração/`is_dir`) vira truncamento explícito.
+    Rodada 3: a checagem do placeholder fixa o diretório por fd
+    (`O_DIRECTORY|O_NOFOLLOW` por componente via `dir_fd`,
+    `scandir(fd)`) — trocar o placeholder por symlink entre
+    conferir e listar (TOCTOU) não redireciona a listagem, e
+    symlink já presente na abertura bloqueia como substituição.
+    Modo real (`--gemini`/`--github`) nunca tem autor fake:
+    `fake-anthropic` só capability `review` e
+    `require_real_author` recusa autor simulado antes de chamar.
+    Watchdog de storage: entrada que some entre scandir/stat
+    (race sob carga) não é "não-verificável" — só diretório
+    ilegível esconde conteúdo e mata fail-closed.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

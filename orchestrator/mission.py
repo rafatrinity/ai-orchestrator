@@ -334,6 +334,10 @@ class MissionRunner:
     # no gate, sem opt-in — cliente real ou fake, sem verificador/
     # diff bloqueia fail-closed. evidence_verifier só injeta fonte.
     evidence_verifier: Any = None
+    # #41 modo real (--gemini/--github): autor simulado é recusado
+    # ANTES de chamar — fake nunca escreve código em missão real,
+    # nem como fallback quando o canal real falha.
+    require_real_author: bool = False
     # Gancho de teste/interrupção: chamado após efeito externo,
     # antes da transição que o registra.
     after_external: Callable[[str], None] | None = None
@@ -935,6 +939,19 @@ class MissionRunner:
         adapter = self.adapters.get(channel.channel_id)
         if adapter is None:
             return self._no_adapter(task_id, data, selection, channel)
+        if self.require_real_author and _is_simulated_execution(
+                channel, adapter):
+            self.gateway.reconcile_budget(
+                selection.lease_id, actual_rounds=0,
+                actual_requests=0, actual_tokens=0)
+            self.gateway.release(selection.lease_id)
+            self._mark_failed(data, "author", channel.channel_id)
+            self._save(task_id, data)
+            return self._blocked(
+                task_id, data,
+                f"autor simulado recusado em modo real: "
+                f"{channel.channel_id} (#41); sem autor real, "
+                "missão não escreve código fake", notify=True)
         ctx = {"task_id": task_id, "round": data["round"],
                "base_sha": data.get("base_sha"),
                "issue_number": mission["issue_number"], "issue": issue,
@@ -1554,8 +1571,15 @@ def main(argv: list[str] | None = None) -> int:
             channel="api", family="google",
             capabilities=["code", "review"])
         # Autor real: fake-google fora; revisor fake-anthropic fica
-        # como família distinta supervisionada até outro adaptador real.
+        # como família distinta supervisionada até outro adaptador
+        # real — mas só review: capability code removida p/ nunca
+        # ser selecionado autor se o gemini-api falhar (#41).
         runner.gateway.set_disabled("fake-google", True)
+        runner.gateway.register_channel(
+            "fake-anthropic", provider="fake", model="claude-fake",
+            channel="api", family="anthropic",
+            capabilities=["review"])
+        runner.require_real_author = True
         runner.adapters["gemini-api"] = GeminiAdapter.production(
             repo_path=Path(args.repo_path), profile=profile)
     try:

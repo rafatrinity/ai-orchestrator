@@ -2,102 +2,59 @@
   "verdict": "APPROVED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 6,
+  "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "38c3fbf93aa49ba8a4e05bffa760661424726c59",
+  "head_sha": "1ce1dbfd80622ef5c6fe319d123f1eebfa811dc1",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/harness.py sync-back",
-      "description": "sync-back escrevia através de symlink do destino no host",
-      "suggested_fix": "nunca seguir symlink do destino (remover/recriar, O_NOFOLLOW); snapshot inclui symlink de diretório de governança; teste adversarial atalho->AGENTS.md e cfg->scripts/verify.sh substituídos no sandbox",
+      "location": "orchestrator/harness.py",
+      "description": "teto tool-loop por lote furava MAX_TOOL_CALLS",
+      "suggested_fix": "teto por operação",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8"
+      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
     },
     {
       "id": "REV-002",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py lock",
-      "description": "lock sem renovação durante chamada longa: TTL vencia, takeover e dois executores produziam efeitos",
-      "suggested_fix": "heartbeat de renovação (store próprio na thread), takeover detectado recusa escrita/efeito, fence antes de cada efeito externo; testes heartbeat e takeover no meio do autor sem PR/comentário",
+      "location": "orchestrator/harness.py",
+      "description": "read_file seguia symlink",
+      "suggested_fix": "O_NOFOLLOW por componente",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8"
+      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
     },
     {
       "id": "REV-003",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py + github_client.py base_sha",
-      "description": "TOCTOU: base movia entre conferir e abrir PR/comentar/transicionar",
-      "suggested_fix": "base+fence antes/depois de cada efeito, base_sha capturado no PR conferido contra o fixado, recheck após evidência/comentário antes de checkpoint/transição; testes base movendo na abertura do PR e no comentário de review",
+      "location": "orchestrator/harness.py",
+      "description": "gitlink apagado/convertido em silêncio",
+      "suggested_fix": "placeholder+preservação, remoção bloqueia",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "ff9a750d48776281f72f3db3c0ed7f62aed7edd8"
+      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
     },
     {
       "id": "REV-004",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py _apply_review_checkpoint",
-      "description": "TOCTOU CI->comentário: base conferida antes do _ci_status (rede) e comment_once logo depois, sem reconferir — base movida durante a consulta de CI recebia comentário de review sobre diff velho",
-      "suggested_fix": "reconferir base após _ci_status e antes de comment_once; teste determinístico movendo a base na reconsulta de CI do checkpoint (pending_review gravado) sem comentário/transição; teste sync-back symlink de pai (pai->scripts substituído por dir no sandbox não escreve em scripts/verify.sh do host)",
+      "location": "orchestrator/harness.py",
+      "description": "list_files truncava em silêncio e OSError de corrida vazava",
+      "suggested_fix": "truncated/reason + OSError iteração/is_dir explícito",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "98ca09abb4d02149626d9dd89334f3215c348cb2"
+      "commit_sha": "9b925c79f37bbcbbd96dfeac8a7ed92fa7744660"
     },
     {
       "id": "REV-005",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/mission.py comment_once + github_client.py delete_comment",
-      "description": "TOCTOU durante/depois do comment_once: base movida com comentário já postado deixava texto obsoleto no PR (sem transição, mas enganoso)",
-      "suggested_fix": "comentário de autor/review carrega base_sha/head_sha; base movida durante/depois do comment_once (exceção ambígua, hook pós-efeito, reconferência final pré-transição) apaga o comentário obsoleto por marker, notifica humano e não transiciona; falha ao apagar bloqueia com correção manual; testes autor/review/hook/delete-failure/cliente real",
+      "location": "orchestrator/harness.py",
+      "description": "conteúdo no placeholder gitlink + TOCTOU troca por symlink entre conferir e listar",
+      "suggested_fix": "conteúdo bloqueia; checagem por fd O_DIRECTORY|O_NOFOLLOW dir_fd + scandir(fd)",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "53658e258655289cee57d344d68e5455e18aac8f"
-    },
-    {
-      "id": "REV-006",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/mission.py _apply_review_checkpoint/inspect",
-      "description": "TOCTOU residual: base pode mover depois do último recheck pré-transição; READY_TO_MERGE sem vínculo de base lia como autorização de merge em branco",
-      "suggested_fix": "READY_TO_MERGE vinculado à base_sha avaliada (gate_base_sha/ready_base_sha no checkpoint e inspect, merge_authorization.authorized=false), recheck imediatamente antes da transição, consumo/merge exige revalidate_ready_to_merge() conferindo estado+gate no head+base atual==vinculada; teste base move após recheck/transição não autoriza merge; invariante documentada",
-      "disposition": "DEFERRED_TO_ISSUE",
-      "issue_number": 5,
-      "rationale": "vínculo gate/base + revalidate_ready_to_merge() entregues no PR (df2a90b); janela residual entre revalidação e merge só fecha com consumo atômico da plataforma — App #5 com ruleset strict + merge com SHA esperado do head + revalidação no ato, registrado em comentário na #5. Hoje não há superfície de merge, nada mergeia com base velha."
-    },
-    {
-      "id": "REV-007",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/mission.py _apply_review_checkpoint",
-      "description": "checkpoint legado com base_sha=None/ausente era aceito e recebia a base da missão retroativamente, sem proveniência verificável do gate",
-      "suggested_fix": "base_sha do checkpoint obrigatória, explícita, 40 hex e igual à da missão; ausente/None/inválida/divergente bloqueia fail-closed antes de efeito/transição, sem atribuição retroativa; ready_base_sha vem só do checkpoint; testes None/ausente/inválida sem comentário/transição",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "6691f07f5bd586289df907d5ce4e8bf9d5f5babf"
-    },
-    {
-      "id": "REV-008",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/review.py round_cap_exception + evidence.py",
-      "description": "exceção de teto autodeclarada: quem tem push escrevia round_cap_exception no review.json e se concedia a rodada 6 sem prova de decisão humana",
-      "suggested_fix": "exceção só válida com evidence {type: github_issue_comment, pr_number, comment_id} de comentário no próprio PR, verificado via evidence (autor=owner do repo, author_association=OWNER, marcador round-cap-exception: max_round=6); sem evidência conferida o gate bloqueia fail-closed (review_gate torna verificação obrigatória, mission idem); registro da autorização postado como rafatrinity no PR #35 (comentário 8203338496) e referenciado",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "38c3fbf93aa49ba8a4e05bffa760661424726c59"
+      "commit_sha": "1ce1dbfd80622ef5c6fe319d123f1eebfa811dc1"
     }
-  ],
-  "round_cap_exception": {
-    "authorized_by": "Rafael",
-    "date": "2026-12-29",
-    "reason": "teto de 5 atingido; corrigir REV-007 (real) e registrar residual TOCTOU base->merge na issue #5 (App strict+SHA esperado), sem renumerar",
-    "ref": "PR #35 comentário 8203338496 (https://github.com/rafatrinity/ai-orchestrator/pull/35#issuecomment-8203338496)",
-    "max_round": 6,
-    "evidence": {
-      "type": "github_issue_comment",
-      "pr_number": 35,
-      "comment_id": 8203338496
-    }
-  }
+  ]
 }

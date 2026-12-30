@@ -848,3 +848,344 @@ class GovernanceIntegrityTest(unittest.TestCase):
         with self.assertRaises(HarnessError):
             with Sandbox(self.repo, self.profile):
                 pass
+
+
+class PreMission41Test(unittest.TestCase):
+    """#41: tool-loop, tracked ignorado, fake autor, flaky."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = make_repo(Path(self.tmp.name))
+        self.profile = load_profile(ROOT / "orchestrator.yml")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_author_reads_repo_via_tool_loop_and_review_ctx(self):
+        prompts = []
+
+        def transport(model, prompt, max_output_tokens):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                text = json.dumps({"tool_calls": [
+                    {"tool": "read_file", "path": "hello.py"},
+                    {"tool": "search_text", "needle": "VALUE"},
+                    {"tool": "shell", "cmd": "cat /etc/passwd"},
+                    {"tool": "read_file", "path": "../escape"}]})
+            else:
+                # Resultado da ferramenta + review chegam ao autor.
+                self.assertIn("VALUE = 1", prompt)
+                self.assertIn("REV-001", prompt)
+                text = json.dumps({"summary": "ok", "files": {
+                    "hello.py": "VALUE = 2\n"}, "risks": []})
+            return 200, gemini_payload(text), {}
+
+        adapter = GeminiAdapter.simulated(
+            repo_path=self.repo, profile=self.profile,
+            transport=transport)
+        result = adapter.author(
+            {"task_id": "t41", "round": 2, "base_sha": head(self.repo),
+             "issue": {"title": "mude VALUE"},
+             "review": {"items": [{"id": "REV-001"}]},
+             "authorize_call": lambda cost_tokens: None})
+        self.assertEqual(result.outcome, "success", result.evidence)
+        self.assertIn("hello.py", prompts[0])  # árvore no prompt
+        tools = [c["tool"] for c in result.evidence["tool_calls"]]
+        self.assertEqual(tools, ["read_file", "search_text",
+                                 "shell", "read_file"])
+        self.assertNotIn("root:", "".join(prompts))
+
+    def test_tool_loop_cap(self):
+        def transport(model, prompt, max_output_tokens):
+            return 200, gemini_payload(json.dumps({"tool_calls": [
+                {"tool": "list_files"}] * 4})), {}
+
+        adapter = GeminiAdapter.simulated(
+            repo_path=self.repo, profile=self.profile,
+            transport=transport)
+        result = adapter.author(
+            {"task_id": "t41b", "round": 1, "base_sha": head(self.repo),
+             "issue": {}, "authorize_call": lambda cost_tokens: None})
+        # Teto de chamadas: nunca loop infinito, outcome de orçamento.
+        self.assertEqual(result.outcome, "budget_exceeded")
+        self.assertLessEqual(len(result.evidence["tool_calls"]), 12)
+
+    def test_tracked_ignored_preserved_and_new_ignored_excluded(self):
+        (self.repo / ".gitignore").write_text("ignorado.txt\nnovo.log\n")
+        (self.repo / "ignorado.txt").write_text("tracked\n")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        subprocess.run(["git", "-C", str(self.repo), "add", "-f",
+                        ".gitignore", "ignorado.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm",
+                        "ignored tracked"], check=True, env=env)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            box.write_file("hello.py", "VALUE = 5\n")
+            box.write_file("novo.log", "lixo\n")
+            diff = box.diff()
+            self.assertNotIn("ignorado.txt", diff)
+            self.assertNotIn("novo.log", diff)
+            sha = box.commit("missão")
+            tree = subprocess.run(
+                ["git", "-C", str(self.repo), "ls-tree", "-r",
+                 "--name-only", sha], capture_output=True, text=True,
+                check=True).stdout
+            self.assertIn("ignorado.txt", tree)
+            self.assertNotIn("novo.log", tree)
+
+    def test_storage_vanishing_entry_is_verifiable(self):
+        # Race do flaky: entrada some entre scandir e stat.
+        import orchestrator.harness as harness
+
+        class Vanishing:
+            name = "some.txt"
+            path = "/work/some.txt"
+
+            def stat(self, follow_symlinks=False):
+                raise FileNotFoundError("sumiu")
+
+            def is_dir(self, follow_symlinks=False):
+                return False
+
+        class FakeScandir:
+            def __enter__(self):
+                return self
+
+            def __iter__(self):
+                return iter([Vanishing()])
+
+            def __exit__(self, *exc):
+                return False
+
+        original = harness.os.scandir
+        harness.os.scandir = lambda path: FakeScandir()
+        try:
+            box = Sandbox(self.repo, self.profile,
+                          base_sha=head(self.repo))
+            _used, _inodes, verifiable = box._storage_usage(12345)
+        finally:
+            harness.os.scandir = original
+        self.assertTrue(verifiable)
+
+    def test_tool_cap_per_operation_not_batch(self):
+        # REV-001: lote não fura teto; executadas == MAX exato.
+        def transport(model, prompt, max_output_tokens):
+            return 200, gemini_payload(json.dumps({"tool_calls": [
+                {"tool": "list_files"}] * 4})), {}
+        adapter = GeminiAdapter.simulated(
+            repo_path=self.repo, profile=self.profile,
+            transport=transport)
+        result = adapter.author(
+            {"task_id": "t41c", "round": 1,
+             "base_sha": head(self.repo), "issue": {},
+             "authorize_call": lambda cost_tokens: None})
+        self.assertLessEqual(len(result.evidence["tool_calls"]), 12)
+
+    def test_read_file_never_follows_symlink(self):
+        # REV-002: symlink final e de pai recusados (O_NOFOLLOW).
+        (self.repo / "link.py").symlink_to("hello.py")
+        (self.repo / "dirlink").symlink_to(".")
+        commit_all(self.repo, "links")
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            self.assertIn("VALUE", box.read_file("hello.py"))
+            with self.assertRaises(HarnessError):
+                box.read_file("link.py")
+            with self.assertRaises(HarnessError):
+                box.read_file("dirlink/hello.py")
+
+    def test_gitlink_preserved_and_removal_blocked(self):
+        # REV-003: gitlink entra na árvore; remoção bloqueia.
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        fake_sha = "1234567890abcdef1234567890abcdef12345678"
+        subprocess.run(
+            ["git", "-C", str(self.repo), "update-index", "--add",
+             "--cacheinfo", f"160000,{fake_sha},sub"],
+            check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm",
+                        "gitlink"], check=True, env=env)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            sha = box.commit("missão")
+            tree = subprocess.run(
+                ["git", "-C", str(self.repo), "ls-tree", sha],
+                capture_output=True, text=True, check=True).stdout
+            self.assertIn(f"160000 commit {fake_sha}\tsub", tree)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            import shutil
+            shutil.rmtree(box.worktree / "sub", ignore_errors=True)
+            with self.assertRaises(HarnessError):
+                box.commit("apaga sub")
+
+    def test_gitlink_placeholder_content_blocked(self):
+        # REV-005: arquivo dentro do placeholder não some.
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        fake_sha = "1234567890abcdef1234567890abcdef12345678"
+        subprocess.run(
+            ["git", "-C", str(self.repo), "update-index", "--add",
+             "--cacheinfo", f"160000,{fake_sha},sub"],
+            check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm",
+                        "gitlink"], check=True, env=env)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            (box.worktree / "sub" / "novo.py").write_text("x=1\n")
+            with self.assertRaises(HarnessError):
+                box.commit("conteúdo no placeholder")
+            with self.assertRaises(HarnessError):
+                box.diff()
+
+    def test_gitlink_placeholder_swap_toctou(self):
+        # REV-005 rodada 3: placeholder trocado por symlink
+        # (p/ diretório com conteúdo) entre abrir e listar não
+        # redireciona a checagem — scandir(fd) lista o
+        # diretório fixado; symlink já presente na abertura
+        # bloqueia como substituição.
+        import orchestrator.harness as harness
+        from unittest import mock
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        fake_sha = "1234567890abcdef1234567890abcdef12345678"
+        subprocess.run(
+            ["git", "-C", str(self.repo), "update-index", "--add",
+             "--cacheinfo", f"160000,{fake_sha},sub"],
+            check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm",
+                        "gitlink"], check=True, env=env)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            elsewhere = box.worktree / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / "novo.py").write_text("x=1\n")
+            real_open = os.open
+            swapped = []
+
+            def swapping_open(path, flags, mode=0o777, *,
+                              dir_fd=None):
+                fd = real_open(path, flags, mode, dir_fd=dir_fd)
+                if path == "sub" and dir_fd is not None \
+                        and not swapped:
+                    swapped.append(True)
+                    (box.worktree / "sub").rename(
+                        box.worktree / "sub-real")
+                    (box.worktree / "sub").symlink_to("elsewhere")
+                return fd
+
+            with mock.patch.object(harness.os, "open",
+                                   swapping_open):
+                sha = box.commit("swap no placeholder")
+            self.assertTrue(swapped)
+            tree = subprocess.run(
+                ["git", "-C", str(self.repo), "ls-tree", sha],
+                capture_output=True, text=True, check=True).stdout
+            self.assertIn(f"160000 commit {fake_sha}\tsub", tree)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            import shutil
+            shutil.rmtree(box.worktree / "sub")
+            (box.worktree / "elsewhere").mkdir()
+            (box.worktree / "sub").symlink_to("elsewhere")
+            with self.assertRaises(HarnessError):
+                box.commit("symlink no placeholder")
+
+    def test_list_files_oserror_race_explicit(self):
+        # REV-004 rodada 2: OSError na iteração/is_dir vira
+        # truncamento explícito, não exceção crua.
+        import orchestrator.harness as harness
+        from unittest import mock
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            real_scandir = os.scandir
+
+            class Boom:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def __iter__(self):
+                    return self
+
+                def __next__(self):
+                    raise OSError("corrida")
+
+            with mock.patch.object(harness.os, "scandir",
+                                   return_value=Boom()):
+                result = box.list_files()
+            self.assertTrue(result["truncated"])
+            self.assertIn("corrida", result["reason"])
+
+            class BadEntry:
+                name = "x.py"
+                path = str(box.worktree / "x.py")
+
+                def is_dir(self, follow_symlinks=False):
+                    raise OSError("sumiu")
+
+                def is_file(self, follow_symlinks=False):
+                    return True
+
+                def is_symlink(self):
+                    return False
+
+            class OneBad:
+                def __enter__(self):
+                    return iter([BadEntry()])
+
+                def __exit__(self, *a):
+                    return False
+
+            with mock.patch.object(harness.os, "scandir",
+                                   return_value=OneBad()):
+                result = box.list_files()
+            self.assertTrue(result["truncated"])
+            self.assertIn("corrida", result["reason"])
+            self.assertEqual(real_scandir, os.scandir)
+
+    def test_list_files_truncation_explicit(self):
+        # REV-004: truncado sinalizado, completo não.
+        import orchestrator.harness as harness
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            full = box.list_files()
+            self.assertFalse(full["truncated"])
+            self.assertIn("hello.py", full["files"])
+            original = harness.MAX_TREE_PATHS
+            harness.MAX_TREE_PATHS = 1
+            try:
+                cut = box.list_files()
+            finally:
+                harness.MAX_TREE_PATHS = original
+            self.assertTrue(cut["truncated"])
+            self.assertEqual(len(cut["files"]), 1)
+            self.assertIn("teto", cut["reason"])
+
+    def test_fake_author_refused_in_real_mode(self):
+        store = Store(Path(self.tmp.name) / "state.sqlite3")
+        gateway = ProviderGateway.from_profile(store, self.profile)
+        gateway.register_channel(
+            "fake-anthropic", provider="fake", model="claude-fake",
+            channel="api", family="anthropic",
+            capabilities=["code", "review"])
+        github = FakeGitHubClient({(self.profile.repository, 41): {
+            "number": 41, "state": "open", "title": "m", "body": "e"}})
+        github.branch_shas[(self.profile.repository, "main")] = \
+            head(self.repo)
+        runner = MissionRunner(
+            store, gateway, github,
+            {"fake-anthropic": FakeAgentAdapter()}, self.profile,
+            require_real_author=True)
+        runner.create("m41", self.profile.repository, 41)
+        result = runner.run("m41")
+        self.assertIn("autor simulado recusado", str(result))
+        self.assertEqual(github.prs, {})
+        store.close()
