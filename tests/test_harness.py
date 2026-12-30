@@ -908,7 +908,7 @@ class PreMission41Test(unittest.TestCase):
              "issue": {}, "authorize_call": lambda cost_tokens: None})
         # Teto de chamadas: nunca loop infinito, outcome de orçamento.
         self.assertEqual(result.outcome, "budget_exceeded")
-        self.assertLessEqual(len(result.evidence["tool_calls"]), 16)
+        self.assertLessEqual(len(result.evidence["tool_calls"]), 12)
 
     def test_tracked_ignored_preserved_and_new_ignored_excluded(self):
         (self.repo / ".gitignore").write_text("ignorado.txt\nnovo.log\n")
@@ -968,6 +968,77 @@ class PreMission41Test(unittest.TestCase):
         finally:
             harness.os.scandir = original
         self.assertTrue(verifiable)
+
+    def test_tool_cap_per_operation_not_batch(self):
+        # REV-001: lote não fura teto; executadas == MAX exato.
+        def transport(model, prompt, max_output_tokens):
+            return 200, gemini_payload(json.dumps({"tool_calls": [
+                {"tool": "list_files"}] * 4})), {}
+        adapter = GeminiAdapter.simulated(
+            repo_path=self.repo, profile=self.profile,
+            transport=transport)
+        result = adapter.author(
+            {"task_id": "t41c", "round": 1,
+             "base_sha": head(self.repo), "issue": {},
+             "authorize_call": lambda cost_tokens: None})
+        self.assertLessEqual(len(result.evidence["tool_calls"]), 12)
+
+    def test_read_file_never_follows_symlink(self):
+        # REV-002: symlink final e de pai recusados (O_NOFOLLOW).
+        (self.repo / "link.py").symlink_to("hello.py")
+        (self.repo / "dirlink").symlink_to(".")
+        commit_all(self.repo, "links")
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            self.assertIn("VALUE", box.read_file("hello.py"))
+            with self.assertRaises(HarnessError):
+                box.read_file("link.py")
+            with self.assertRaises(HarnessError):
+                box.read_file("dirlink/hello.py")
+
+    def test_gitlink_preserved_and_removal_blocked(self):
+        # REV-003: gitlink entra na árvore; remoção bloqueia.
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        fake_sha = "1234567890abcdef1234567890abcdef12345678"
+        subprocess.run(
+            ["git", "-C", str(self.repo), "update-index", "--add",
+             "--cacheinfo", f"160000,{fake_sha},sub"],
+            check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm",
+                        "gitlink"], check=True, env=env)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            sha = box.commit("missão")
+            tree = subprocess.run(
+                ["git", "-C", str(self.repo), "ls-tree", sha],
+                capture_output=True, text=True, check=True).stdout
+            self.assertIn(f"160000 commit {fake_sha}\tsub", tree)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            import shutil
+            shutil.rmtree(box.worktree / "sub", ignore_errors=True)
+            with self.assertRaises(HarnessError):
+                box.commit("apaga sub")
+
+    def test_list_files_truncation_explicit(self):
+        # REV-004: truncado sinalizado, completo não.
+        import orchestrator.harness as harness
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            full = box.list_files()
+            self.assertFalse(full["truncated"])
+            self.assertIn("hello.py", full["files"])
+            original = harness.MAX_TREE_PATHS
+            harness.MAX_TREE_PATHS = 1
+            try:
+                cut = box.list_files()
+            finally:
+                harness.MAX_TREE_PATHS = original
+            self.assertTrue(cut["truncated"])
+            self.assertEqual(len(cut["files"]), 1)
+            self.assertIn("teto", cut["reason"])
 
     def test_fake_author_refused_in_real_mode(self):
         store = Store(Path(self.tmp.name) / "state.sqlite3")

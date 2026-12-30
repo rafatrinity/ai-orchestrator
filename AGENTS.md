@@ -372,6 +372,11 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     arquivo rastreado que casa com `.gitignore` nunca some do
     commit, novo ignorado fica fora, tracked ausente é deleção;
     diff não persiste objetos no `.git` compartilhado (só commit).
+    Rodada 1 do PR #42: teto de tool-loop é por operação (lote
+    não fura), `read_file` abre com `O_NOFOLLOW` por componente
+    (symlink final/pai nunca seguido), gitlink/submódulo é
+    preservado como placeholder e remoção/conversão bloqueia, e
+    `list_files` sinaliza truncamento (`truncated`/`reason`).
     Modo real (`--gemini`/`--github`) nunca tem autor fake:
     `fake-anthropic` só capability `review` e
     `require_real_author` recusa autor simulado antes de chamar.

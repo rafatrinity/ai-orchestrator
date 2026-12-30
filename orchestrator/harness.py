@@ -229,7 +229,9 @@ class Sandbox:
 
         Blob vai byte a byte (sem smudge filter), symlink vira
         symlink relativo interno, executável preserva o bit.
-        Submódulo (mode 160000) é fail-closed: não materializa.
+        Submódulo (mode 160000): diretório vazio placeholder,
+        gitlink preservado no _build_tree (REV-003); conteúdo
+        do submódulo nunca é materializado nem executado.
         """
         proc = self._git_repo(wt, "ls-tree", "-r", "-z", self.base_sha)
         if proc.returncode != 0:
@@ -240,7 +242,10 @@ class Sandbox:
             meta, _, raw_path = entry.partition(b"\t")
             mode, kind, sha = meta.decode().split()
             rel = raw_path.decode()
-            if kind != "blob" or mode == "160000":
+            if mode == "160000" and kind == "commit":
+                (wt / rel).mkdir(parents=True, exist_ok=True)
+                continue
+            if kind != "blob":
                 raise HarnessError(
                     f"entrada não suportada na base: {rel} ({mode} {kind})")
             blob = self._git_repo(wt, "cat-file", "blob", sha)
@@ -360,24 +365,34 @@ class Sandbox:
         return path.resolve().relative_to(
             self.worktree.resolve()).as_posix()
 
-    def list_files(self) -> list[str]:
-        """Árvore do worktree (sem .git, sem seguir symlink)."""
+    def list_files(self) -> dict[str, Any]:
+        """Árvore do worktree (sem .git, sem seguir symlink).
+
+        REV-004: truncamento é explícito — ``truncated=True`` e
+        ``reason`` quando teto de paths/inodes corta a listagem;
+        nunca lista parcial disfarçada de completa.
+        """
         self._check_tool("list_files")
         assert self.worktree is not None
         paths: list[str] = []
         stack = [self.worktree]
         visited = 0
-        while stack and len(paths) < MAX_TREE_PATHS:
+        truncated = False
+        reason = None
+        while stack:
             current = stack.pop()
             try:
                 entries = os.scandir(current)
             except OSError:
+                truncated, reason = True, "diretório ilegível"
                 continue
             with entries:
                 for entry in entries:
                     visited += 1
                     if visited > self.max_inodes:
-                        return sorted(paths)
+                        truncated, reason = True, "teto de inodes"
+                        stack.clear()
+                        break
                     if entry.name == ".git" and current == self.worktree:
                         continue
                     path = Path(entry.path)
@@ -385,17 +400,47 @@ class Sandbox:
                         stack.append(path)
                     elif entry.is_file(follow_symlinks=False) or \
                             entry.is_symlink():
+                        if len(paths) >= MAX_TREE_PATHS:
+                            truncated = True
+                            reason = f"teto de {MAX_TREE_PATHS} paths"
+                            stack.clear()
+                            break
                         paths.append(path.relative_to(
                             self.worktree).as_posix())
-        return sorted(paths)[:MAX_TREE_PATHS]
+        return {"files": sorted(paths), "truncated": truncated,
+                "reason": reason, "limit": MAX_TREE_PATHS}
 
     def read_file(self, rel: str) -> str:
+        """REV-002: O_NOFOLLOW em cada componente (dir_fd).
+
+        Symlink final ou de pai nunca é seguido — nem p/ dentro
+        do worktree (troca entre resolve e open não vaza host).
+        Leitura limitada a MAX_FILE_BYTES+1 (teto por operação).
+        """
         self._check_tool("read_file")
-        path = self._resolve(rel)
-        if not path.is_file():
-            raise HarnessError(f"arquivo inexistente: {rel}")
-        return path.read_text(encoding="utf-8", errors="replace")[
-            :MAX_FILE_BYTES]
+        assert self.worktree is not None
+        canonical = canonical_rel(rel)
+        parts = canonical.split("/")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(self.worktree, flags | os.O_DIRECTORY)
+        try:
+            for part in parts[:-1]:
+                nxt = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = nxt
+            file_fd = os.open(parts[-1], flags, dir_fd=fd)
+        except OSError as exc:
+            raise HarnessError(
+                f"arquivo inexistente ou symlink negado: {rel}") from exc
+        finally:
+            os.close(fd)
+        with os.fdopen(file_fd, "rb") as fh:
+            import stat as _stat
+            if not _stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise HarnessError(f"não é arquivo regular: {rel}")
+            raw = fh.read(MAX_FILE_BYTES + 1)
+        return raw[:MAX_FILE_BYTES].decode(
+            "utf-8", errors="replace")
 
     def search_text(self, needle: str) -> list[str]:
         self._check_tool("search_text")
@@ -497,9 +542,15 @@ class Sandbox:
         if base.returncode != 0:
             raise HarnessError("ls-tree da base falhou")
         tracked: set[str] = set()
+        gitlinks: dict[str, str] = {}
         for entry in base.stdout.split(b"\0"):
             if entry:
-                tracked.add(entry.partition(b"\t")[2].decode())
+                meta, _, raw_path = entry.partition(b"\t")
+                rel = raw_path.decode()
+                tracked.add(rel)
+                mode, _kind, sha = meta.decode().split()
+                if mode == "160000":  # gitlink/submódulo
+                    gitlinks[rel] = sha
         listed = self._git_repo(
             self.worktree, "ls-files", "--others",
             "--exclude-standard", "-z")
@@ -526,6 +577,22 @@ class Sandbox:
             if rel == ".git" or rel.startswith(".git/"):
                 continue
             path = self.worktree / rel
+            if rel in gitlinks:
+                # REV-003: gitlink preservado como está; se o
+                # worktree o substituiu por arquivo/symlink,
+                # bloqueia — nunca apaga nem converte em silêncio.
+                if path.is_dir() and not path.is_symlink():
+                    entries.append(
+                        f"160000 {gitlinks[rel]}\t".encode()
+                        + rel.encode() + b"\0")
+                    continue
+                if not path.exists() and not path.is_symlink():
+                    raise HarnessError(
+                        f"gitlink removido do worktree: {rel}; "
+                        "deleção de submódulo exige decisão humana")
+                raise HarnessError(
+                    f"gitlink substituído no worktree: {rel}; "
+                    "conversão de submódulo bloqueada")
             if path.is_symlink():
                 mode, content = "120000", os.readlink(path).encode()
             elif path.is_file():
@@ -549,7 +616,7 @@ class Sandbox:
                 self.worktree, "update-index", "-z", "--index-info",
                 input_bytes=b"".join(entries), extra_env=env)
             if proc.returncode != 0:
-                raise HarnessError("update-index do worktree falhou")
+                raise HarnessError("update-index do worktree falhou: " + proc.stderr.decode(errors="replace")[:300])
         tree = self._git_repo(self.worktree, "write-tree",
                               extra_env=env)
         if tree.returncode != 0:
@@ -1314,8 +1381,19 @@ class GeminiAdapter:
         """
         if not isinstance(calls, list) or not calls:
             raise HarnessError("tool_calls inválido")
+        # REV-001: teto por operação, não por lote — cada call
+        # executada conta; excedente nem executa, vira erro.
+        remaining = MAX_TOOL_CALLS - len(
+            evidence.get("tool_calls") or [])
         results = []
         for call in calls[:4]:
+            if remaining <= 0:
+                results.append({
+                    "tool": call.get("tool") if isinstance(
+                        call, dict) else None,
+                    "error": "teto de tool_calls atingido"})
+                continue
+            remaining -= 1
             if not isinstance(call, dict):
                 results.append({"error": "tool_call inválido"})
                 continue
@@ -1364,7 +1442,8 @@ class GeminiAdapter:
             try:
                 tree = box.list_files()
             except HarnessError:
-                tree = []
+                tree = {"files": [], "truncated": True,
+                        "reason": "list_files negado"}
             review_ctx = ctx.get("review")
             log = ""
             summary = ""
@@ -1427,11 +1506,13 @@ class GeminiAdapter:
                         except HarnessError as exc:
                             tool_results = json.dumps(
                                 [{"error": str(exc)}])
-                        tool_chars += len(tool_results)
-                        if tool_chars > MAX_TOOL_TOTAL_CHARS:
+                        budget = MAX_TOOL_TOTAL_CHARS - tool_chars
+                        if len(tool_results) > budget:
                             tool_results = tool_results[
-                                :MAX_TOOL_RESULT_CHARS]
-                            log = "teto de resultados de ferramenta; proponha arquivos"
+                                :max(budget, 0)]
+                            log = ("teto de resultados de ferramenta "
+                                   "atingido; proponha arquivos")
+                        tool_chars += len(tool_results)
                         continue
                     data = parsed
                 if data is None:
