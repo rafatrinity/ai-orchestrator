@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "ecbaee965435edb979c26e4a52b8558116ab5ab8",
+  "head_sha": "91e38eb46cf236e6529eb5bbf4add666b641ca6e",
   "items": [
     {
       "id": "REV-001",
@@ -35,6 +35,16 @@
       "suggested_fix": "época por snapshot: resultado velho descartado sem crash nem sobrescrever (auth/quota só apertam), authorize_call recusa época rearmada",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "ecbaee965435edb979c26e4a52b8558116ab5ab8"
+    },
+    {
+      "id": "REV-009",
+      "severity": "BLOCKER",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "probe velho sem fencing de snapshot: cooldown novo rearmado em voo e já vencido aceitava resultado do probe antigo (reabilitar/rearmar sobre época nova)",
+      "suggested_fix": "record_probe_result confere breaker_cooldown_until da lease contra o cooldown vigente; divergente/ausente descarta sem sobrescrever",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "91e38eb46cf236e6529eb5bbf4add666b641ca6e"
     }
   ]
 }
