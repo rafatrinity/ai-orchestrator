@@ -60,7 +60,8 @@ a chamada: estado persistido no store (schema v7), seleção por
 capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe
-half-open, `DEGRADED_AUTH` sem loop em CAPTCHA/login, degradação por
+half-open, 5xx transitório com cooldown e retomada na mesma
+missão (#46), `DEGRADED_AUTH` sem loop em CAPTCHA/login, degradação por
 latência, leases de concorrência com expiração e tetos por tarefa
 (rodadas/requests/tokens) atômicos como reserva de pior caso,
 reconciliados ao consumo efetivo reportado pelo adaptador, com

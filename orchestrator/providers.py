@@ -76,7 +76,8 @@ CHANNEL_KINDS = frozenset({"api", "web"})
 # canal que nunca seleciona nem estaciona tarefa em silêncio.
 # Adicionar capability é mudança de código revisável.
 KNOWN_CAPABILITIES = frozenset({"code", "review", "research", "plan", "verify"})
-OUTCOMES = frozenset({"success", "quota", "auth", "timeout", "error"})
+OUTCOMES = frozenset({"success", "quota", "auth", "timeout", "error",
+                      "transient"})
 
 _CHANNEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
 _CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -534,6 +535,7 @@ class ProviderGateway:
         self, capability: str, exclude_family: str | None, ts: float,
         *, cost_requests: int = 1, cost_tokens: int = 0,
         exclude_channel_ids: frozenset[str] = frozenset(),
+        half_open: bool = False,
     ) -> tuple[list[ProviderChannel], float | None, bool, bool]:
         """(selecionáveis, próximo instante, há família distinta, probe devido).
 
@@ -583,9 +585,15 @@ class ProviderGateway:
                         pass
                     elif channel.cooldown_until > ts:
                         _note(channel.cooldown_until)
-                    else:
+                        continue
+                    elif not half_open:
                         probe_due = True
-                continue
+                        continue
+                    # half-open (#46): cooldown vencido, a chamada
+                    # real do acquire é o probe (lease+orçamento
+                    # normais; sucesso reabilita, transient rearma).
+                else:
+                    continue
             blocked_until = self._rate_blocked_until(
                 row, ts, cost_requests, cost_tokens)
             if blocked_until is not None:
@@ -603,7 +611,9 @@ class ProviderGateway:
                 continue
             selectable.append(channel)
         selectable.sort(
-            key=lambda c: (c.in_flight / c.concurrency_limit, c.channel_id)
+            key=lambda c: (
+                c.status is not ProviderStatus.HEALTHY,
+                c.in_flight / c.concurrency_limit, c.channel_id)
         )
         return selectable, next_available, has_distinct_family, probe_due
 
@@ -617,12 +627,14 @@ class ProviderGateway:
         cost_requests: int = 1,
         cost_tokens: int = 0,
         exclude_channel_ids: frozenset[str] = frozenset(),
+        half_open: bool = False,
     ) -> Selection:
         selectable, next_available, has_distinct, probe_due = (
             self._candidates(capability, exclude_family, ts,
                              cost_requests=cost_requests,
                              cost_tokens=cost_tokens,
-                             exclude_channel_ids=exclude_channel_ids)
+                             exclude_channel_ids=exclude_channel_ids,
+                             half_open=half_open)
         )
         if selectable:
             return Selection(selectable[0], "canal disponível")
@@ -777,6 +789,7 @@ class ProviderGateway:
                 exclude_channel_ids=frozenset(
                     _nonempty(c, field="exclude_channel_ids")
                     for c in (exclude_channel_ids or ())),
+                half_open=True,
             )
             if not selection.available:
                 return selection
@@ -1016,12 +1029,18 @@ class ProviderGateway:
         notify = False
 
         if outcome == "success":
-            if status is not ProviderStatus.HEALTHY:
+            if status is not ProviderStatus.HEALTHY and not (
+                status in _PROBEABLE and cooldown_until is not None
+                and cooldown_until <= ts
+            ):
                 raise GatewayError(
                     f"sucesso avulso não reabilita canal {status.value}; "
-                    "cooldown/degradado volta por probe, DEGRADED_AUTH por "
-                    "recuperação explícita"
+                    "cooldown/degradado volta por probe/half-open após "
+                    "vencer, DEGRADED_AUTH por recuperação explícita"
                 )
+            # Half-open (#46): a chamada real pós-cooldown é o probe;
+            # sucesso reabilita na mesma transação do outcome.
+            status = ProviderStatus.HEALTHY
             failures, cooldown_until, last_error = 0, None, None
         elif outcome == "quota":
             status = ProviderStatus.COOLDOWN_QUOTA
@@ -1055,6 +1074,23 @@ class ProviderGateway:
                     if cooldown_until is None
                     else max(cooldown_until, candidate)
                 )
+        elif outcome == "transient":
+            # 5xx transitório do provedor (#46): cooldown curto
+            # (Retry-After se vier) + half-open na retomada; nunca
+            # mata a missão nem encurta cooldown de quota vigente.
+            failures += 1
+            last_error = "transient"
+            if status is not ProviderStatus.COOLDOWN_QUOTA:
+                status = ProviderStatus.DEGRADED_LATENCY
+            candidate = ts + (
+                self._latency_cooldown if retry_after is None
+                else retry_after
+            )
+            cooldown_until = (
+                candidate
+                if cooldown_until is None or cooldown_until <= ts
+                else max(cooldown_until, candidate)
+            )
         else:  # error genérico: registra sem degradar sozinho
             last_error = "error"
 

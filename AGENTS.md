@@ -391,6 +391,15 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     Watchdog de storage: entrada que some entre scandir/stat
     (race sob carga) não é "não-verificável" — só diretório
     ilegível esconde conteúdo e mata fail-closed.
+21. **Transitório do provedor (issue #46).** 408/500/502/503/504
+    é outcome `transient` com `http_status` registrado (evidência
+    e `blocked_reason`), nunca `error` genérico: canal entra em
+    cooldown curto (Retry-After ou cooldown de latência), missão
+    estaciona com `next_available_at` sem marcar o canal como
+    failed da rodada, e `resume` na mesma task após vencer faz
+    half-open — a chamada real do `acquire` é o probe (lease e
+    orçamento normais; sucesso reabilita, transient rearma).
+    Sucesso antes do cooldown vencer não fura o breaker.
 
 ## Autonomia e merge (estado atual)
 

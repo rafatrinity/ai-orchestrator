@@ -418,16 +418,39 @@ class ProviderGatewayTest(unittest.TestCase):
         self.assertEqual(result.cooldown_until, -700.0)
 
     def test_success_avulso_does_not_bypass_breaker(self):
+        # #46: antes de vencer, sucesso avulso não fura; vencido, a
+        # chamada real do acquire é half-open e sucesso reabilita.
         self._register()
         self._record("gemini-api", "quota",
                                     retry_after_seconds=60)
-        self.now = 2000.0  # cooldown vencido, sem probe
         with self.assertRaises(GatewayError):
             self._record("gemini-api", "success")
-        self.assertEqual(
-            self.gateway.get_channel("gemini-api").status,
-            ProviderStatus.COOLDOWN_QUOTA,
-        )
+        self.now = 2000.0  # cooldown vencido: half-open
+        result = self._record("gemini-api", "success")
+        self.assertEqual(result.status, ProviderStatus.HEALTHY)
+        self.assertIsNone(result.cooldown_until)
+
+    def test_transient_cooldown_half_open_rearms_and_recovers(self):
+        # #46: transient degrada com cooldown; vencido, acquire é
+        # half-open; transient de novo rearma; sucesso reabilita.
+        self._register()
+        result = self._record("gemini-api", "transient",
+                              retry_after_seconds=60)
+        self.assertEqual(result.status, ProviderStatus.DEGRADED_LATENCY)
+        self.assertEqual(result.cooldown_until, 1060.0)
+        self.assertFalse(self.gateway.acquire("code").available)
+        self.now = 1061.0
+        sel = self.gateway.acquire("code")
+        self.assertTrue(sel.available)
+        result = self.gateway.record_outcome(
+            "gemini-api", "transient", lease_id=sel.lease_id,
+            retry_after_seconds=60)
+        self.assertEqual(result.cooldown_until, 1121.0)
+        self.now = 1122.0
+        sel = self.gateway.acquire("code")
+        result = self.gateway.record_outcome(
+            "gemini-api", "success", lease_id=sel.lease_id)
+        self.assertEqual(result.status, ProviderStatus.HEALTHY)
 
     # -- circuit breaker: auth ----------------------------------------
 

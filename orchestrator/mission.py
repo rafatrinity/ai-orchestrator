@@ -137,10 +137,11 @@ class MissionError(RuntimeError):
 class AuthorResult:
     head_sha: str
     summary: str
-    outcome: str = "success"  # success|quota|auth|timeout|error
+    outcome: str = "success"  # success|quota|auth|timeout|error|transient
     retry_after_seconds: float | None = None
     actual_requests: int = 1
     actual_tokens: int | None = 1000  # None = usage desconhecido; reserva vale
+    http_status: int | None = None  # status do provedor (#46)
     # Evidência do harness (#4): auto-verificação separada da revisão
     # cruzada, diff, verificado/não verificado, riscos, sandbox.
     evidence: dict[str, Any] | None = None
@@ -151,6 +152,7 @@ class ReviewResult:
     review: dict[str, Any]
     outcome: str = "success"
     retry_after_seconds: float | None = None
+    http_status: int | None = None
     actual_requests: int = 1
     actual_tokens: int | None = 1000  # None = usage desconhecido
 
@@ -759,6 +761,10 @@ class MissionRunner:
                                        "ESCALATED"):
                     break
                 after = self._step_locked(task_id)
+                if after.get("next_available_at") and \
+                        after["next_available_at"] > self.clock() and \
+                        "transient" in (after.get("blocked_reason") or ""):
+                    break  # cooldown (#46): retomar depois, sem girar
                 if after["state"] == before["state"] and \
                         after.get("blocked_reason") and \
                         not after.get("retryable"):
@@ -966,7 +972,7 @@ class MissionRunner:
             return self._adapter_error(
                 task_id, data, selection, channel, "autor", exc)
         self._assert_fence(task_id)
-        self.gateway.record_outcome(
+        outcome_result = self.gateway.record_outcome(
             channel.channel_id,
             # verify_failed/budget_exceeded são outcomes da missão;
             # p/ breaker a chamada em si foi success/error.
@@ -1007,9 +1013,15 @@ class MissionRunner:
         if result.outcome != "success":
             if result.outcome in ("error", "timeout"):
                 self._mark_failed(data, "author", channel.channel_id)
+            # transient (#46): NÃO marca failed — mesmo canal volta
+            # por half-open após o cooldown, na mesma missão.
+            status_note = (f" http_status={result.http_status}"
+                           if result.http_status else "")
             return self._blocked(
                 task_id, data,
-                f"autor outcome={result.outcome}; reroteando/cooldown",
+                f"autor outcome={result.outcome}{status_note}; "
+                "reroteando/cooldown",
+                next_at=outcome_result.cooldown_until,
                 retryable=True)
         if not _SHA.fullmatch(result.head_sha or ""):
             raise MissionError(f"autor devolveu head inválido: {result.head_sha!r}")
@@ -1225,6 +1237,7 @@ class MissionRunner:
                "lease_id": selection.lease_id,
                "outcome": result.outcome,
                "retry_after_seconds": result.retry_after_seconds,
+               "http_status": result.http_status,
                "actual_requests": result.actual_requests,
                "actual_tokens": result.actual_tokens,
                "review": result.review, "outcome_recorded": False,
@@ -1295,9 +1308,12 @@ class MissionRunner:
                     notify=True)
             if raw["outcome"] in ("error", "timeout"):
                 self._mark_failed(data, "review", raw["channel_id"])
+            status_note = (f" http_status={raw.get('http_status')}"
+                           if raw.get("http_status") else "")
             return self._blocked(
                 task_id, data,
-                f"revisor outcome={raw['outcome']}; reroteando/cooldown",
+                f"revisor outcome={raw['outcome']}{status_note}; "
+                "reroteando/cooldown",
                 retryable=True)
         review = raw["review"]
         errors = validate_review(review)

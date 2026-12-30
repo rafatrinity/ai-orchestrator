@@ -179,6 +179,17 @@ class GeminiAdapterTest(unittest.TestCase):
                               "authorize_call": lambda cost_tokens: None})
         self.assertEqual(result.outcome, "auth")
 
+    def test_503_is_transient_with_status_recorded(self):
+        # #46: 503 não é error genérico — transient + status.
+        result = self.adapter(
+            lambda *a: (503, {"error": {"message": "high demand"}}, {})
+        ).author({"task_id": "t", "round": 1,
+                  "base_sha": head(self.repo), "issue": {},
+                  "authorize_call": lambda cost_tokens: None})
+        self.assertEqual(result.outcome, "transient")
+        self.assertEqual(result.http_status, 503)
+        self.assertEqual(result.evidence["http_status"], 503)
+
     def test_review_families_forced_by_engine(self):
         def transport(model, prompt, max_output_tokens):
             return 200, gemini_payload(json.dumps({
