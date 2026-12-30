@@ -61,14 +61,16 @@ class ProviderGatewayTest(unittest.TestCase):
             conn = sqlite3.connect(self.db)
             try:
                 exists = conn.execute(
-                    "SELECT 1 FROM provider_state WHERE channel_id = ?",
+                    "SELECT breaker_epoch FROM provider_state"
+                    " WHERE channel_id = ?",
                     (channel_id,)).fetchone()
                 if exists:
                     conn.execute(
                         "INSERT INTO provider_leases (lease_id, channel_id,"
-                        " probe, acquired_at, expires_at)"
-                        " VALUES (?, ?, 0, ?, ?)",
-                        (lease_id, channel_id, self.now, self.now + 3600))
+                        " probe, breaker_epoch, acquired_at, expires_at)"
+                        " VALUES (?, ?, 0, ?, ?, ?)",
+                        (lease_id, channel_id, exists[0],
+                         self.now, self.now + 3600))
                     conn.commit()
             finally:
                 conn.close()
@@ -359,6 +361,50 @@ class ProviderGatewayTest(unittest.TestCase):
             fresh = self.gateway.acquire_probe(channel_id)
             result = self.gateway.record_probe_result(fresh, success=True)
             self.assertEqual(result.status, ProviderStatus.HEALTHY)
+
+    def test_epoch_fencing_survives_cooldown_timestamp_collision(self):
+        # Rodada 4: rearm com o MESMO cooldown_until colidia no
+        # snapshot por timestamp — época monotônica distingue.
+        for channel_id, success in (
+                ("collide-probe-success-api", True),
+                ("collide-probe-failure-api", False)):
+            self.now = 1000.0
+            self._register(channel_id)
+            self._record(channel_id, "quota", retry_after_seconds=60)
+            epoch_a = self.gateway.get_channel(channel_id).breaker_epoch
+            self.now = 1060.0
+            lease = self.gateway.acquire_probe(channel_id)
+            # Rearm em voo com retry_after=0: cooldown_until idêntico.
+            self._record(channel_id, "quota", retry_after_seconds=0)
+            channel = self.gateway.get_channel(channel_id)
+            self.assertEqual(channel.cooldown_until, 1060.0)
+            self.assertGreater(channel.breaker_epoch, epoch_a)
+            with self.assertRaises(GatewayError):
+                self.gateway.record_probe_result(lease, success=success)
+            channel = self.gateway.get_channel(channel_id)
+            self.assertEqual(channel.status, ProviderStatus.COOLDOWN_QUOTA)
+            self.assertEqual(channel.cooldown_until, 1060.0)
+            self.assertFalse(self._lease_exists(lease))
+            fresh = self.gateway.acquire_probe(channel_id)
+            result = self.gateway.record_probe_result(fresh, success=True)
+            self.assertEqual(result.status, ProviderStatus.HEALTHY)
+        # Half-open idem: lease da época A não fecha sobre a época B
+        # com o mesmo timestamp, nem autoriza chamada nova.
+        self.now = 1000.0
+        self._register("collide-half-open-api", capabilities=("research",))
+        self._record("collide-half-open-api", "transient",
+                     retry_after_seconds=60)
+        self.now = 1060.0
+        sel = self.gateway.acquire("research")
+        self.assertTrue(sel.available)
+        self._record("collide-half-open-api", "quota",
+                     retry_after_seconds=0)
+        self.assertEqual(
+            self.gateway.get_channel(
+                "collide-half-open-api").cooldown_until, 1060.0)
+        result = self.gateway.record_outcome(
+            "collide-half-open-api", "success", lease_id=sel.lease_id)
+        self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
 
     def test_record_outcome_rejects_expired_lease(self):
         # REV-002: resultado de lease expirada não aplica outcome.
@@ -824,7 +870,7 @@ class ProviderGatewayTest(unittest.TestCase):
         conn.commit()
         conn.close()
         self.store = Store(self.db)
-        self.assertEqual(self.store.schema_version, 8)
+        self.assertEqual(self.store.schema_version, 9)
         self.assertIsNotNone(self.store.get_task("t1"))
         self.gateway = ProviderGateway(self.store, clock=lambda: self.now)
         self._register()

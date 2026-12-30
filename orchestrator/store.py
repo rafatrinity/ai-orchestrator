@@ -60,7 +60,7 @@ from .states import (
     transition as _check_transition,
 )
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -160,6 +160,8 @@ CREATE TABLE IF NOT EXISTS provider_state (
         'DEGRADED_AUTH', 'DISABLED'
     )),
     cooldown_until REAL,
+    breaker_epoch INTEGER NOT NULL DEFAULT 0
+        CHECK (breaker_epoch >= 0),
     capabilities TEXT NOT NULL DEFAULT '[]',
     concurrency_limit INTEGER NOT NULL CHECK (concurrency_limit >= 1),
     consecutive_latency_failures INTEGER NOT NULL DEFAULT 0
@@ -178,6 +180,7 @@ CREATE TABLE IF NOT EXISTS provider_leases (
     probe INTEGER NOT NULL DEFAULT 0 CHECK (probe IN (0, 1)),
     half_open INTEGER NOT NULL DEFAULT 0 CHECK (half_open IN (0, 1)),
     breaker_cooldown_until REAL,
+    breaker_epoch INTEGER CHECK (breaker_epoch IS NULL OR breaker_epoch >= 0),
     acquired_at REAL NOT NULL,
     expires_at REAL NOT NULL
 );
@@ -416,6 +419,25 @@ class Store:
                 conn.execute(
                     "ALTER TABLE provider_leases ADD COLUMN"
                     " breaker_cooldown_until REAL")
+            # v8 -> v9: época monotônica do breaker (#46 rodada 4).
+            # O snapshot breaker_cooldown_until colide quando um
+            # rearm produz o mesmo timestamp; breaker_epoch é o
+            # fencing token: provider_state incrementa a cada
+            # transição/rearm e a lease grava a época provada.
+            # Lease legada migra NULL: resultado dela nunca fecha
+            # probe/half-open (fail-closed).
+            scols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(provider_state)")}
+            if scols and "breaker_epoch" not in scols:
+                conn.execute(
+                    "ALTER TABLE provider_state ADD COLUMN breaker_epoch"
+                    " INTEGER NOT NULL DEFAULT 0"
+                    " CHECK (breaker_epoch >= 0)")
+            if pcols and "breaker_epoch" not in pcols:
+                conn.execute(
+                    "ALTER TABLE provider_leases ADD COLUMN breaker_epoch"
+                    " INTEGER CHECK (breaker_epoch IS NULL"
+                    " OR breaker_epoch >= 0)")
             # DDL é todo IF NOT EXISTS (v1 -> v2 só acrescenta tabelas);
             # a versão gravada avança na mesma transação.
             conn.execute(

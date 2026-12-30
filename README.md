@@ -56,7 +56,7 @@ ainda não existe e exige o App porteiro — ver ADR 0002.
 
 O provider gateway (`orchestrator/providers.py`) decide qual canal
 (provedor/modelo/canal web ou API) pode ser chamado agora, sem fazer
-a chamada: estado persistido no store (schema v8), seleção por
+a chamada: estado persistido no store (schema v9), seleção por
 capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe/
@@ -87,7 +87,7 @@ simulação
 aprovada escala para
 humano com motivo explícito e custo fake marcado à parte no
 `inspect`; `READY_TO_MERGE` exige autor e revisor reais, sempre
-**sem merge** (merge segue exigindo autorização humana). Estado da missão persiste no store (schema v8);
+**sem merge** (merge segue exigindo autorização humana). Estado da missão persiste no store (schema v9);
 checkpoints de autor (antes dos efeitos externos), bruto de
 review (antes de outcome/CI) e de review (atômico com
 gate+rodada) fazem retomar após interrupção sem

@@ -108,6 +108,7 @@ class ProviderChannel:
     rpm_limit: int | None = None
     tpm_limit: int | None = None
     rpd_limit: int | None = None
+    breaker_epoch: int = 0
 
 
 @dataclass(frozen=True)
@@ -339,6 +340,7 @@ class ProviderGateway:
             rpm_limit=row["rpm_limit"],
             tpm_limit=row["tpm_limit"],
             rpd_limit=row["rpd_limit"],
+            breaker_epoch=int(row["breaker_epoch"]),
         )
 
     # -- registro -----------------------------------------------------
@@ -816,11 +818,13 @@ class ProviderGateway:
                 selection.channel.status is not ProviderStatus.HEALTHY)
             self._conn.execute(
                 "INSERT INTO provider_leases (lease_id, channel_id, probe,"
-                " half_open, breaker_cooldown_until,"
-                " acquired_at, expires_at) VALUES (?, ?, 0, ?, ?, ?, ?)",
+                " half_open, breaker_cooldown_until, breaker_epoch,"
+                " acquired_at, expires_at)"
+                " VALUES (?, ?, 0, ?, ?, ?, ?, ?)",
                 (lease_id, selection.channel.channel_id,
                  1 if half_open else 0,
                  selection.channel.cooldown_until if half_open else None,
+                 selection.channel.breaker_epoch,
                  ts, ts + ttl),
             )
             # Reserva de pior caso: o orçamento já contou o custo
@@ -887,7 +891,8 @@ class ProviderGateway:
         with self._write():
             lease = self._conn.execute(
                 "SELECT channel_id, probe, half_open,"
-                " breaker_cooldown_until, expires_at FROM provider_leases"
+                " breaker_cooldown_until, breaker_epoch, expires_at"
+                " FROM provider_leases"
                 " WHERE lease_id = ?", (lease_id,)).fetchone()
             if lease is None or lease["probe"] != 0:
                 raise GatewayError(f"lease inexistente/de probe: {lease_id!r}")
@@ -929,16 +934,20 @@ class ProviderGateway:
                     f"canal {status.value}; chamada nova recusada")
             if lease["half_open"]:
                 if (status not in _PROBEABLE
+                        or lease["breaker_epoch"] is None
+                        or int(lease["breaker_epoch"])
+                        != int(row["breaker_epoch"])
                         or row["cooldown_until"] is None
-                        or row["cooldown_until"]
-                        != lease["breaker_cooldown_until"]
                         or row["cooldown_until"] > ts):
                     raise GatewayError(
                         "lease half-open de época vencida/rearmada;"
                         " chamada nova exige acquire novo")
-            elif (status in _PROBEABLE
-                    and row["cooldown_until"] is not None
-                    and row["cooldown_until"] > ts):
+            elif (lease["breaker_epoch"] is None
+                    or int(lease["breaker_epoch"])
+                    != int(row["breaker_epoch"])):
+                # Época monotônica (#46 rodada 4): qualquer
+                # transição/rearm do breaker invalida lease antiga,
+                # mesmo com cooldown_until idêntico ao anterior.
                 raise GatewayError(
                     "cooldown rearmado após o acquire; chamada nova"
                     " sob lease antiga recusada")
@@ -1036,7 +1045,8 @@ class ProviderGateway:
         lease_id = _nonempty(lease_id, field="lease_id")
         row = self._conn.execute(
             "SELECT channel_id, probe, half_open,"
-            " breaker_cooldown_until, acquired_at, expires_at"
+            " breaker_cooldown_until, breaker_epoch, acquired_at,"
+            " expires_at"
             " FROM provider_leases WHERE lease_id = ?",
             (lease_id,),
         ).fetchone()
@@ -1084,9 +1094,10 @@ class ProviderGateway:
             # Só a lease half-open exclusiva do snapshot vigente
             # (cooldown vencido) aplica outcome sobre canal degradado.
             if not (lease["half_open"]
-                    and lease["breaker_cooldown_until"] is not None
-                    and lease["breaker_cooldown_until"]
-                    == row["cooldown_until"]
+                    and lease["breaker_epoch"] is not None
+                    and int(lease["breaker_epoch"])
+                    == int(row["breaker_epoch"])
+                    and row["cooldown_until"] is not None
                     and row["cooldown_until"] <= ts):
                 # Exceção fail-safe: auth/quota de lease velha são
                 # sinal duro e só apertam o breaker (auth degrada,
@@ -1163,12 +1174,23 @@ class ProviderGateway:
         else:  # error genérico: registra sem degradar sozinho
             last_error = "error"
 
+        # Época monotônica: transição de status/cooldown ou rearm
+        # (quota/transient/auth, mesmo com cooldown_until idêntico)
+        # invalida leases da época anterior. Outcome sem transição
+        # (success/error/timeout abaixo do limiar em HEALTHY) não
+        # invalida leases concorrentes vivas.
+        bump = (
+            status is not ProviderStatus(row["status"])
+            or cooldown_until != row["cooldown_until"]
+            or outcome in ("quota", "transient", "auth")
+        )
         self._conn.execute(
             "UPDATE provider_state SET status = ?, cooldown_until = ?,"
             " consecutive_latency_failures = ?, last_error_kind = ?,"
+            " breaker_epoch = breaker_epoch + ?,"
             " updated_at = ? WHERE channel_id = ?",
-            (status.value, cooldown_until, failures, last_error, ts,
-             channel_id),
+            (status.value, cooldown_until, failures, last_error,
+             1 if bump else 0, ts, channel_id),
         )
         return OutcomeResult(channel_id, status, cooldown_until, notify)
 
@@ -1239,10 +1261,11 @@ class ProviderGateway:
             lease_id = uuid.uuid4().hex
             self._conn.execute(
                 "INSERT INTO provider_leases (lease_id, channel_id, probe,"
-                " half_open, breaker_cooldown_until,"
-                " acquired_at, expires_at) VALUES (?, ?, 1, 0, ?, ?, ?)",
+                " half_open, breaker_cooldown_until, breaker_epoch,"
+                " acquired_at, expires_at)"
+                " VALUES (?, ?, 1, 0, ?, ?, ?, ?)",
                 (lease_id, row["channel_id"], row["cooldown_until"],
-                 ts, ts + ttl),
+                 int(row["breaker_epoch"]), ts, ts + ttl),
             )
             self._event(row["channel_id"], "probe_acquired", ts, {})
             return lease_id
@@ -1262,8 +1285,8 @@ class ProviderGateway:
         Falha sem outcome específico mantém o estado degradado com
         novo cooldown do mesmo tipo. O resultado só vale se, no
         instante do registro, o canal ainda estiver em estado
-        probeável com o mesmo cooldown vencido do snapshot gravado
-        no acquire (fencing por época): se outra chamada em voo
+        probeável com o mesmo cooldown vencido do época monotônica gravada
+        no acquire (fencing token, schema v9): se outra chamada em voo
         desabilitou o canal, degradou auth ou rearmou um cooldown
         novo enquanto o probe voava — mesmo que o novo já tenha
         vencido —, o resultado do probe velho é descartado
@@ -1294,7 +1317,7 @@ class ProviderGateway:
         with self._write():
             lease = self._conn.execute(
                 "SELECT channel_id, probe, breaker_cooldown_until,"
-                " expires_at FROM provider_leases"
+                " breaker_epoch, expires_at FROM provider_leases"
                 " WHERE lease_id = ?",
                 (lease_id,),
             ).fetchone()
@@ -1319,17 +1342,19 @@ class ProviderGateway:
                     status not in _PROBEABLE
                     or row["cooldown_until"] is None
                     or row["cooldown_until"] > ts
-                    or lease["breaker_cooldown_until"] is None
-                    or lease["breaker_cooldown_until"]
-                    != row["cooldown_until"]
+                    or lease["breaker_epoch"] is None
+                    or int(lease["breaker_epoch"])
+                    != int(row["breaker_epoch"])
                 ):
                     # O estado mudou enquanto o probe estava em voo
                     # (disable/auth/cooldown novo): o resultado velho
                     # não pode sobrescrever o estado mais novo.
-                    # Fencing por snapshot (REV-009): cooldown novo
-                    # já vencido também é época nova — probe antigo
-                    # não reabilita nem rearma sobre ele; snapshot
-                    # ausente (lease anterior ao schema v8) idem.
+                    # Fencing por época monotônica (REV-009/rodada
+                    # 4): cooldown novo já vencido — ou com o mesmo
+                    # cooldown_until do anterior (colisão de
+                    # timestamp) — é época nova; probe antigo não
+                    # reabilita nem rearma sobre ele; época ausente
+                    # (lease anterior ao schema v9) idem.
                     self._conn.execute(
                         "DELETE FROM provider_leases WHERE lease_id = ?",
                         (lease_id,),
@@ -1350,6 +1375,7 @@ class ProviderGateway:
                             "UPDATE provider_state SET status = 'HEALTHY',"
                             " cooldown_until = NULL,"
                             " consecutive_latency_failures = 0,"
+                            " breaker_epoch = breaker_epoch + 1,"
                             " last_error_kind = NULL, updated_at = ?"
                             " WHERE channel_id = ?",
                             (ts, channel_id),
@@ -1369,6 +1395,7 @@ class ProviderGateway:
                         cooldown_until = ts + cooldown
                         self._conn.execute(
                             "UPDATE provider_state SET cooldown_until = ?,"
+                            " breaker_epoch = breaker_epoch + 1,"
                             " last_error_kind = 'probe_failed',"
                             " updated_at = ? WHERE channel_id = ?",
                             (cooldown_until, ts, channel_id),
@@ -1406,6 +1433,7 @@ class ProviderGateway:
             self._conn.execute(
                 "UPDATE provider_state SET status = 'HEALTHY',"
                 " cooldown_until = NULL, consecutive_latency_failures = 0,"
+                " breaker_epoch = breaker_epoch + 1,"
                 " last_error_kind = NULL, updated_at = ? WHERE channel_id = ?",
                 (ts, row["channel_id"]),
             )
@@ -1436,6 +1464,7 @@ class ProviderGateway:
                     )
                 self._conn.execute(
                     "UPDATE provider_state SET status = 'DISABLED',"
+                    " breaker_epoch = breaker_epoch + 1,"
                     " disabled_from_status = ?, updated_at = ?"
                     " WHERE channel_id = ?",
                     (current.value, ts, row["channel_id"]),
@@ -1457,6 +1486,7 @@ class ProviderGateway:
             )
             self._conn.execute(
                 "UPDATE provider_state SET status = ?,"
+                " breaker_epoch = breaker_epoch + 1,"
                 " disabled_from_status = NULL, updated_at = ?"
                 " WHERE channel_id = ?",
                 (restored.value, ts, row["channel_id"]),
