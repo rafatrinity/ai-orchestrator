@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 3,
+  "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "9b925c79f37bbcbbd96dfeac8a7ed92fa7744660",
+  "head_sha": "1ce1dbfd80622ef5c6fe319d123f1eebfa811dc1",
   "items": [
     {
       "id": "REV-001",
@@ -51,10 +51,10 @@
       "severity": "BLOCKER",
       "category": "pre-missao",
       "location": "orchestrator/harness.py",
-      "description": "conteúdo dentro do placeholder gitlink descartado em silêncio",
-      "suggested_fix": "conteúdo no placeholder bloqueia commit/diff",
+      "description": "conteúdo no placeholder gitlink + TOCTOU troca por symlink entre conferir e listar",
+      "suggested_fix": "conteúdo bloqueia; checagem por fd O_DIRECTORY|O_NOFOLLOW dir_fd + scandir(fd)",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "9b925c79f37bbcbbd96dfeac8a7ed92fa7744660"
+      "commit_sha": "1ce1dbfd80622ef5c6fe319d123f1eebfa811dc1"
     }
   ]
 }
