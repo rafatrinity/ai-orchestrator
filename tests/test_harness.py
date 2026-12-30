@@ -1022,6 +1022,81 @@ class PreMission41Test(unittest.TestCase):
             with self.assertRaises(HarnessError):
                 box.commit("apaga sub")
 
+    def test_gitlink_placeholder_content_blocked(self):
+        # REV-005: arquivo dentro do placeholder não some.
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        fake_sha = "1234567890abcdef1234567890abcdef12345678"
+        subprocess.run(
+            ["git", "-C", str(self.repo), "update-index", "--add",
+             "--cacheinfo", f"160000,{fake_sha},sub"],
+            check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm",
+                        "gitlink"], check=True, env=env)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            (box.worktree / "sub" / "novo.py").write_text("x=1\n")
+            with self.assertRaises(HarnessError):
+                box.commit("conteúdo no placeholder")
+            with self.assertRaises(HarnessError):
+                box.diff()
+
+    def test_list_files_oserror_race_explicit(self):
+        # REV-004 rodada 2: OSError na iteração/is_dir vira
+        # truncamento explícito, não exceção crua.
+        import orchestrator.harness as harness
+        from unittest import mock
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            real_scandir = os.scandir
+
+            class Boom:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def __iter__(self):
+                    return self
+
+                def __next__(self):
+                    raise OSError("corrida")
+
+            with mock.patch.object(harness.os, "scandir",
+                                   return_value=Boom()):
+                result = box.list_files()
+            self.assertTrue(result["truncated"])
+            self.assertIn("corrida", result["reason"])
+
+            class BadEntry:
+                name = "x.py"
+                path = str(box.worktree / "x.py")
+
+                def is_dir(self, follow_symlinks=False):
+                    raise OSError("sumiu")
+
+                def is_file(self, follow_symlinks=False):
+                    return True
+
+                def is_symlink(self):
+                    return False
+
+            class OneBad:
+                def __enter__(self):
+                    return iter([BadEntry()])
+
+                def __exit__(self, *a):
+                    return False
+
+            with mock.patch.object(harness.os, "scandir",
+                                   return_value=OneBad()):
+                result = box.list_files()
+            self.assertTrue(result["truncated"])
+            self.assertIn("corrida", result["reason"])
+            self.assertEqual(real_scandir, os.scandir)
+
     def test_list_files_truncation_explicit(self):
         # REV-004: truncado sinalizado, completo não.
         import orchestrator.harness as harness

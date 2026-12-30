@@ -115,8 +115,9 @@ chamada e só o delta acima dela é cobrado; seguintes, integral),
 retry-after, 401/403→auth. O agente lê o repo por tool-loop allowlisted de leitura
 (árvore no prompt, `list_files`/`read_file`/`search_text` com
 tetos por operação, `read_file` sem seguir symlink
-(`O_NOFOLLOW`), `list_files` com truncamento explícito, gitlink
-preservado, review da rodada anterior no ctx — #41) e propõe
+(`O_NOFOLLOW`), `list_files` com truncamento explícito (inclusive
+corrida `OSError`), gitlink preservado (conteúdo no placeholder
+bloqueia), review da rodada anterior no ctx — #41) e propõe
 arquivos em JSON; quem impõe permissão é o código das
 ferramentas (allowlist `tools.allowed` do perfil:
 `list_files`/`read_file`/`search_text`/`write_file`/`run_verify`), com deny de

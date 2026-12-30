@@ -377,6 +377,9 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     (symlink final/pai nunca seguido), gitlink/submódulo é
     preservado como placeholder e remoção/conversão bloqueia, e
     `list_files` sinaliza truncamento (`truncated`/`reason`).
+    Rodada 2: conteúdo dentro do placeholder de gitlink bloqueia
+    (nunca descartado em silêncio) e `OSError` de corrida em
+    `list_files` (iteração/`is_dir`) vira truncamento explícito.
     Modo real (`--gemini`/`--github`) nunca tem autor fake:
     `fake-anthropic` só capability `review` e
     `require_real_author` recusa autor simulado antes de chamar.

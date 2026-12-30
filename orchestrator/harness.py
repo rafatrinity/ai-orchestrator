@@ -386,8 +386,20 @@ class Sandbox:
             except OSError:
                 truncated, reason = True, "diretório ilegível"
                 continue
-            with entries:
-                for entry in entries:
+            with entries as iterator:
+                while True:
+                    try:
+                        entry = next(iterator)
+                    except StopIteration:
+                        break
+                    except OSError:
+                        # REV-004 rodada 2: corrida na iteração
+                        # (entrada some/muda sob scandir) é
+                        # truncamento explícito, nunca exceção
+                        # crua nem lista parcial silenciosa.
+                        truncated, reason = True, \
+                            "entrada ilegível (corrida)"
+                        break
                     visited += 1
                     if visited > self.max_inodes:
                         truncated, reason = True, "teto de inodes"
@@ -396,10 +408,18 @@ class Sandbox:
                     if entry.name == ".git" and current == self.worktree:
                         continue
                     path = Path(entry.path)
-                    if entry.is_dir(follow_symlinks=False):
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                        is_file = entry.is_file(
+                            follow_symlinks=False)
+                        is_link = entry.is_symlink()
+                    except OSError:
+                        truncated, reason = True, \
+                            "entrada ilegível (corrida)"
+                        continue
+                    if is_dir:
                         stack.append(path)
-                    elif entry.is_file(follow_symlinks=False) or \
-                            entry.is_symlink():
+                    elif is_file or is_link:
                         if len(paths) >= MAX_TREE_PATHS:
                             truncated = True
                             reason = f"teto de {MAX_TREE_PATHS} paths"
@@ -582,6 +602,22 @@ class Sandbox:
                 # worktree o substituiu por arquivo/symlink,
                 # bloqueia — nunca apaga nem converte em silêncio.
                 if path.is_dir() and not path.is_symlink():
+                    # REV-005: conteúdo dentro do placeholder
+                    # seria descartado em silêncio ao preservar
+                    # o gitlink — bloqueia, nunca perde arquivo.
+                    try:
+                        with os.scandir(path) as inner:
+                            has_content = next(inner, None) is not None
+                    except OSError as exc:
+                        raise HarnessError(
+                            f"gitlink ilegível no worktree: {rel}"
+                        ) from exc
+                    if has_content:
+                        raise HarnessError(
+                            f"conteúdo dentro do placeholder de "
+                            f"gitlink: {rel}; submódulo não é "
+                            "materializado — mover o conteúdo p/ "
+                            "fora ou decisão humana")
                     entries.append(
                         f"160000 {gitlinks[rel]}\t".encode()
                         + rel.encode() + b"\0")
