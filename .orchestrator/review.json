@@ -2,18 +2,49 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 1,
+  "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "551efb221ceeb95e12fa57a0218d2f81c25c928b",
+  "head_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
       "category": "pre-missao",
-      "location": "orchestrator/harness.py author/_build_tree, mission.py CLI",
-      "description": "aguardando revisão cruzada rodada 1 da #41: tool-loop autor, tracked ignorado, fake autor, flaky sandbox",
-      "suggested_fix": "revisão de família distinta procurando fuga de ferramenta, deleção silenciosa, fallback fake e race residual",
-      "disposition": "PENDING"
+      "location": "orchestrator/harness.py",
+      "description": "teto tool-loop por lote furava MAX_TOOL_CALLS",
+      "suggested_fix": "teto por operação em _run_tool_calls + orçamento de chars truncado ao restante",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
+    },
+    {
+      "id": "REV-002",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/harness.py",
+      "description": "read_file seguia symlink",
+      "suggested_fix": "O_NOFOLLOW por componente via dir_fd, leitura limitada",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
+    },
+    {
+      "id": "REV-003",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/harness.py",
+      "description": "gitlink apagado/convertido em silêncio",
+      "suggested_fix": "placeholder no populate, preservação no _build_tree, remoção/conversão bloqueia",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
+    },
+    {
+      "id": "REV-004",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/harness.py",
+      "description": "list_files truncava em silêncio",
+      "suggested_fix": "retorno {files,truncated,reason,limit}",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
     }
   ]
 }
