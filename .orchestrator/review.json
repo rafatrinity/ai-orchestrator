@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 1,
+  "round": 2,
   "docs_sync": "SYNCED",
-  "head_sha": "98cb7964107ac5fdbae2ddf02e239ee9d74783af",
+  "head_sha": "ecbaee965435edb979c26e4a52b8558116ab5ab8",
   "items": [
     {
       "id": "REV-001",
@@ -13,7 +13,28 @@
       "location": "orchestrator/providers.py",
       "description": "503 transitório virava error sem status e matava missão de canal único",
       "suggested_fix": "outcome transient + cooldown + half-open na retomada mesma missão, http_status registrado",
-      "disposition": "PENDING"
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "98cb7964107ac5fdbae2ddf02e239ee9d74783af"
+    },
+    {
+      "id": "REV-002",
+      "severity": "BLOCKER",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "half-open aceitava leases concorrentes até concurrency_limit (stampede pós-cooldown, probe concorrente)",
+      "suggested_fix": "half-open exclusivo atômico: zero leases ativas, lease marcada half_open+snapshot (schema v8), probe recusa half-open em voo",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "ecbaee965435edb979c26e4a52b8558116ab5ab8"
+    },
+    {
+      "id": "REV-003",
+      "severity": "BLOCKER",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "resultado de lease anterior ao rearm podia reabilitar/estender/crashar (sucesso avulso levantava e fazia rollback da lease)",
+      "suggested_fix": "época por snapshot: resultado velho descartado sem crash nem sobrescrever (auth/quota só apertam), authorize_call recusa época rearmada",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "ecbaee965435edb979c26e4a52b8558116ab5ab8"
     }
   ]
 }
