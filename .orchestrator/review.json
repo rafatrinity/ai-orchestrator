@@ -1,60 +1,19 @@
 {
-  "verdict": "APPROVED",
+  "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 4,
+  "round": 1,
   "docs_sync": "SYNCED",
-  "head_sha": "1ce1dbfd80622ef5c6fe319d123f1eebfa811dc1",
+  "head_sha": "98cb7964107ac5fdbae2ddf02e239ee9d74783af",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "teto tool-loop por lote furava MAX_TOOL_CALLS",
-      "suggested_fix": "teto por operação",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
-    },
-    {
-      "id": "REV-002",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "read_file seguia symlink",
-      "suggested_fix": "O_NOFOLLOW por componente",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
-    },
-    {
-      "id": "REV-003",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "gitlink apagado/convertido em silêncio",
-      "suggested_fix": "placeholder+preservação, remoção bloqueia",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
-    },
-    {
-      "id": "REV-004",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "list_files truncava em silêncio e OSError de corrida vazava",
-      "suggested_fix": "truncated/reason + OSError iteração/is_dir explícito",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "9b925c79f37bbcbbd96dfeac8a7ed92fa7744660"
-    },
-    {
-      "id": "REV-005",
-      "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "conteúdo no placeholder gitlink + TOCTOU troca por symlink entre conferir e listar",
-      "suggested_fix": "conteúdo bloqueia; checagem por fd O_DIRECTORY|O_NOFOLLOW dir_fd + scandir(fd)",
-      "disposition": "FIXED_IN_PR",
-      "commit_sha": "1ce1dbfd80622ef5c6fe319d123f1eebfa811dc1"
+      "category": "transient",
+      "location": "orchestrator/providers.py",
+      "description": "503 transitório virava error sem status e matava missão de canal único",
+      "suggested_fix": "outcome transient + cooldown + half-open na retomada mesma missão, http_status registrado",
+      "disposition": "PENDING"
     }
   ]
 }
