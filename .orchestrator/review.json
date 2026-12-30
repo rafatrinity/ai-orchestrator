@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 3,
+  "round": 4,
   "docs_sync": "SYNCED",
-  "head_sha": "91e38eb46cf236e6529eb5bbf4add666b641ca6e",
+  "head_sha": "c737f9e960851084f59cc7c8dcf37ad97a8118e8",
   "items": [
     {
       "id": "REV-001",
@@ -45,6 +45,16 @@
       "suggested_fix": "record_probe_result confere breaker_cooldown_until da lease contra o cooldown vigente; divergente/ausente descarta sem sobrescrever",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "91e38eb46cf236e6529eb5bbf4add666b641ca6e"
+    },
+    {
+      "id": "REV-010",
+      "severity": "BLOCKER",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "fencing por snapshot de timestamp colide: rearm com mesmo cooldown_until aceitava resultado de probe/half-open da época anterior",
+      "suggested_fix": "época monotônica breaker_epoch (schema v9) como fencing token na lease; transição/rearm incrementa mesmo com timestamp idêntico; teste de colisão",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "c737f9e960851084f59cc7c8dcf37ad97a8118e8"
     }
   ]
 }
