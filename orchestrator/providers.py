@@ -1262,9 +1262,11 @@ class ProviderGateway:
         Falha sem outcome específico mantém o estado degradado com
         novo cooldown do mesmo tipo. O resultado só vale se, no
         instante do registro, o canal ainda estiver em estado
-        probeável com cooldown vencido: se outra chamada em voo
+        probeável com o mesmo cooldown vencido do snapshot gravado
+        no acquire (fencing por época): se outra chamada em voo
         desabilitou o canal, degradou auth ou rearmou um cooldown
-        futuro enquanto o probe voava, o resultado é descartado
+        novo enquanto o probe voava — mesmo que o novo já tenha
+        vencido —, o resultado do probe velho é descartado
         (lease removida) sem sobrescrever o estado mais novo.
         """
         ts = self._now(now)
@@ -1291,7 +1293,8 @@ class ProviderGateway:
         result: OutcomeResult | None = None
         with self._write():
             lease = self._conn.execute(
-                "SELECT channel_id, probe, expires_at FROM provider_leases"
+                "SELECT channel_id, probe, breaker_cooldown_until,"
+                " expires_at FROM provider_leases"
                 " WHERE lease_id = ?",
                 (lease_id,),
             ).fetchone()
@@ -1316,10 +1319,17 @@ class ProviderGateway:
                     status not in _PROBEABLE
                     or row["cooldown_until"] is None
                     or row["cooldown_until"] > ts
+                    or lease["breaker_cooldown_until"] is None
+                    or lease["breaker_cooldown_until"]
+                    != row["cooldown_until"]
                 ):
                     # O estado mudou enquanto o probe estava em voo
                     # (disable/auth/cooldown novo): o resultado velho
                     # não pode sobrescrever o estado mais novo.
+                    # Fencing por snapshot (REV-009): cooldown novo
+                    # já vencido também é época nova — probe antigo
+                    # não reabilita nem rearma sobre ele; snapshot
+                    # ausente (lease anterior ao schema v8) idem.
                     self._conn.execute(
                         "DELETE FROM provider_leases WHERE lease_id = ?",
                         (lease_id,),

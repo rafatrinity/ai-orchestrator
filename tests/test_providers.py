@@ -334,6 +334,32 @@ class ProviderGatewayTest(unittest.TestCase):
         self.assertEqual(channel.cooldown_until, 8260.0)
         self.assertFalse(self._lease_exists(lease))
 
+    def test_stale_probe_snapshot_discarded_after_new_cooldown_expires(self):
+        # REV-009: fencing por snapshot — probe adquirido sobre o
+        # cooldown A não vale sobre o cooldown B rearmado em voo,
+        # mesmo depois de B vencer (probe ainda dentro do TTL).
+        for channel_id, success in (
+                ("stale-probe-success-api", True),
+                ("stale-probe-failure-api", False)):
+            self.now = 1000.0
+            self._register(channel_id)
+            self._record(channel_id, "quota", retry_after_seconds=60)
+            self.now = 1060.0  # cooldown A vencido
+            lease = self.gateway.acquire_probe(channel_id)
+            # Chamada em voo rearma: cooldown B vence em 1120.
+            self._record(channel_id, "quota", retry_after_seconds=60)
+            self.now = 1120.0  # B vencido, probe velho ainda vivo
+            with self.assertRaises(GatewayError):
+                self.gateway.record_probe_result(lease, success=success)
+            channel = self.gateway.get_channel(channel_id)
+            self.assertEqual(channel.status, ProviderStatus.COOLDOWN_QUOTA)
+            self.assertEqual(channel.cooldown_until, 1120.0)
+            self.assertFalse(self._lease_exists(lease))
+            # Probe novo sobre B fecha normalmente.
+            fresh = self.gateway.acquire_probe(channel_id)
+            result = self.gateway.record_probe_result(fresh, success=True)
+            self.assertEqual(result.status, ProviderStatus.HEALTHY)
+
     def test_record_outcome_rejects_expired_lease(self):
         # REV-002: resultado de lease expirada não aplica outcome.
         self._register()

@@ -79,8 +79,10 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `COOLDOWN_QUOTA` com `cooldown_until` exato que nunca encurta;
     cooldown vencido só habilita probe, e só sucesso de probe
     reabilita — resultado de probe só vale se o canal ainda estiver
-    probeável com cooldown vencido ao registrar (disable/auth/
-    cooldown novo em voo descartam o resultado velho), e outcome
+    probeável com o mesmo cooldown vencido do snapshot do acquire
+    ao registrar (disable/auth/cooldown novo em voo descartam o
+    resultado velho, mesmo que o cooldown novo já tenha vencido —
+    fencing por época, REV-009), e outcome
     normal não fecha lease de probe nem lease expirada.
     Auth/CAPTCHA marca `DEGRADED_AUTH` sem expiração nem
     probe (recuperação explícita, notificação ao humano pelo
@@ -405,7 +407,10 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     provado (schema v8). Resultado de lease de época anterior ao
     rearm é descartado sem crash e sem sobrescrever o estado
     vigente (auth/quota velhos só apertam o breaker); sucesso que
-    não é do half-open exclusivo nunca reabilita.
+    não é do half-open exclusivo nunca reabilita. Probe explícito
+    tem o mesmo fencing: lease grava o snapshot do cooldown e
+    `record_probe_result` descarta resultado cujo snapshot difere
+    do cooldown vigente, mesmo já vencido (REV-009).
 
 ## Autonomia e merge (estado atual)
 

@@ -61,7 +61,8 @@ capability excluindo a família do autor na revisão
 (`WAITING_REVIEWER` sem família distinta, nunca autoaprovação),
 circuit breaker de cota com `cooldown_until` exato e probe/
 half-open exclusivo (um por canal, resultado velho após rearm
-descartado sem sobrescrever), 5xx transitório com cooldown e retomada na mesma
+descartado sem sobrescrever — probe idem, fencing pelo snapshot
+do cooldown), 5xx transitório com cooldown e retomada na mesma
 missão (#46), `DEGRADED_AUTH` sem loop em CAPTCHA/login, degradação por
 latência, leases de concorrência com expiração e tetos por tarefa
 (rodadas/requests/tokens) atômicos como reserva de pior caso,
