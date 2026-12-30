@@ -848,3 +848,144 @@ class GovernanceIntegrityTest(unittest.TestCase):
         with self.assertRaises(HarnessError):
             with Sandbox(self.repo, self.profile):
                 pass
+
+
+class PreMission41Test(unittest.TestCase):
+    """#41: tool-loop, tracked ignorado, fake autor, flaky."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = make_repo(Path(self.tmp.name))
+        self.profile = load_profile(ROOT / "orchestrator.yml")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_author_reads_repo_via_tool_loop_and_review_ctx(self):
+        prompts = []
+
+        def transport(model, prompt, max_output_tokens):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                text = json.dumps({"tool_calls": [
+                    {"tool": "read_file", "path": "hello.py"},
+                    {"tool": "search_text", "needle": "VALUE"},
+                    {"tool": "shell", "cmd": "cat /etc/passwd"},
+                    {"tool": "read_file", "path": "../escape"}]})
+            else:
+                # Resultado da ferramenta + review chegam ao autor.
+                self.assertIn("VALUE = 1", prompt)
+                self.assertIn("REV-001", prompt)
+                text = json.dumps({"summary": "ok", "files": {
+                    "hello.py": "VALUE = 2\n"}, "risks": []})
+            return 200, gemini_payload(text), {}
+
+        adapter = GeminiAdapter.simulated(
+            repo_path=self.repo, profile=self.profile,
+            transport=transport)
+        result = adapter.author(
+            {"task_id": "t41", "round": 2, "base_sha": head(self.repo),
+             "issue": {"title": "mude VALUE"},
+             "review": {"items": [{"id": "REV-001"}]},
+             "authorize_call": lambda cost_tokens: None})
+        self.assertEqual(result.outcome, "success", result.evidence)
+        self.assertIn("hello.py", prompts[0])  # árvore no prompt
+        tools = [c["tool"] for c in result.evidence["tool_calls"]]
+        self.assertEqual(tools, ["read_file", "search_text",
+                                 "shell", "read_file"])
+        self.assertNotIn("root:", "".join(prompts))
+
+    def test_tool_loop_cap(self):
+        def transport(model, prompt, max_output_tokens):
+            return 200, gemini_payload(json.dumps({"tool_calls": [
+                {"tool": "list_files"}] * 4})), {}
+
+        adapter = GeminiAdapter.simulated(
+            repo_path=self.repo, profile=self.profile,
+            transport=transport)
+        result = adapter.author(
+            {"task_id": "t41b", "round": 1, "base_sha": head(self.repo),
+             "issue": {}, "authorize_call": lambda cost_tokens: None})
+        # Teto de chamadas: nunca loop infinito, outcome de orçamento.
+        self.assertEqual(result.outcome, "budget_exceeded")
+        self.assertLessEqual(len(result.evidence["tool_calls"]), 16)
+
+    def test_tracked_ignored_preserved_and_new_ignored_excluded(self):
+        (self.repo / ".gitignore").write_text("ignorado.txt\nnovo.log\n")
+        (self.repo / "ignorado.txt").write_text("tracked\n")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        subprocess.run(["git", "-C", str(self.repo), "add", "-f",
+                        ".gitignore", "ignorado.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm",
+                        "ignored tracked"], check=True, env=env)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            box.write_file("hello.py", "VALUE = 5\n")
+            box.write_file("novo.log", "lixo\n")
+            diff = box.diff()
+            self.assertNotIn("ignorado.txt", diff)
+            self.assertNotIn("novo.log", diff)
+            sha = box.commit("missão")
+            tree = subprocess.run(
+                ["git", "-C", str(self.repo), "ls-tree", "-r",
+                 "--name-only", sha], capture_output=True, text=True,
+                check=True).stdout
+            self.assertIn("ignorado.txt", tree)
+            self.assertNotIn("novo.log", tree)
+
+    def test_storage_vanishing_entry_is_verifiable(self):
+        # Race do flaky: entrada some entre scandir e stat.
+        import orchestrator.harness as harness
+
+        class Vanishing:
+            name = "some.txt"
+            path = "/work/some.txt"
+
+            def stat(self, follow_symlinks=False):
+                raise FileNotFoundError("sumiu")
+
+            def is_dir(self, follow_symlinks=False):
+                return False
+
+        class FakeScandir:
+            def __enter__(self):
+                return self
+
+            def __iter__(self):
+                return iter([Vanishing()])
+
+            def __exit__(self, *exc):
+                return False
+
+        original = harness.os.scandir
+        harness.os.scandir = lambda path: FakeScandir()
+        try:
+            box = Sandbox(self.repo, self.profile,
+                          base_sha=head(self.repo))
+            _used, _inodes, verifiable = box._storage_usage(12345)
+        finally:
+            harness.os.scandir = original
+        self.assertTrue(verifiable)
+
+    def test_fake_author_refused_in_real_mode(self):
+        store = Store(Path(self.tmp.name) / "state.sqlite3")
+        gateway = ProviderGateway.from_profile(store, self.profile)
+        gateway.register_channel(
+            "fake-anthropic", provider="fake", model="claude-fake",
+            channel="api", family="anthropic",
+            capabilities=["code", "review"])
+        github = FakeGitHubClient({(self.profile.repository, 41): {
+            "number": 41, "state": "open", "title": "m", "body": "e"}})
+        github.branch_shas[(self.profile.repository, "main")] = \
+            head(self.repo)
+        runner = MissionRunner(
+            store, gateway, github,
+            {"fake-anthropic": FakeAgentAdapter()}, self.profile,
+            require_real_author=True)
+        runner.create("m41", self.profile.repository, 41)
+        result = runner.run("m41")
+        self.assertIn("autor simulado recusado", str(result))
+        self.assertEqual(github.prs, {})
+        store.close()

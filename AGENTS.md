@@ -361,6 +361,24 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     externo e escrita de executor obsoleto — save, transição e
     checkpoint de review — é recusada na mesma transação.
 
+20. **Pré-missão real (issue #41, review geral 3).** Autor Gemini
+    API não é cego: prompt leva árvore do worktree e `ctx["review"]`
+    em rodada >1, e o modelo lê o repo por tool-loop allowlisted
+    (`list_files`/`read_file`/`search_text`, só leitura, só
+    worktree do sandbox, tetos de chamadas/resultados, cada
+    chamada autorizada pelo motor) — ferramenta fora da allowlist
+    vira erro devolvido, nunca execução; sem shell/host/credencial.
+    `_build_tree` parte da árvore da base e aplica o worktree:
+    arquivo rastreado que casa com `.gitignore` nunca some do
+    commit, novo ignorado fica fora, tracked ausente é deleção;
+    diff não persiste objetos no `.git` compartilhado (só commit).
+    Modo real (`--gemini`/`--github`) nunca tem autor fake:
+    `fake-anthropic` só capability `review` e
+    `require_real_author` recusa autor simulado antes de chamar.
+    Watchdog de storage: entrada que some entre scandir/stat
+    (race sob carga) não é "não-verificável" — só diretório
+    ilegível esconde conteúdo e mata fail-closed.
+
 ## Autonomia e merge (estado atual)
 
 O objetivo do sistema é autonomia máxima: missão entra, resultado

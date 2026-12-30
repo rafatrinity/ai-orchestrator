@@ -53,4 +53,4 @@ state:
 tools:
   # Allowlist do harness de agente (#4), imposta no código das
   # ferramentas — nunca pelo prompt. Sem shell livre/push/merge.
-  allowed: [read_file, search_text, write_file, run_verify]
+  allowed: [list_files, read_file, search_text, write_file, run_verify]
