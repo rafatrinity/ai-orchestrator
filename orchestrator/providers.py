@@ -1143,7 +1143,11 @@ class ProviderGateway:
         elif outcome == "timeout":
             failures += 1
             last_error = "timeout"
-            if failures >= self._latency_threshold:
+            # Rearm: limiar atingido ou falha de probe (lease=None
+            # só vem de record_probe_result) — probe que deu timeout
+            # não deixa o cooldown vencido p/ probe imediato em loop,
+            # mesmo abaixo do limiar de latência (REV-011).
+            if failures >= self._latency_threshold or lease is None:
                 # Em COOLDOWN_QUOTA o status de quota manda (timeout
                 # não encurta nem troca o cooldown de quota).
                 if status is not ProviderStatus.COOLDOWN_QUOTA:
@@ -1183,6 +1187,13 @@ class ProviderGateway:
             status is not ProviderStatus(row["status"])
             or cooldown_until != row["cooldown_until"]
             or outcome in ("quota", "transient", "auth")
+            # Timeout que rearma (limiar ou probe) incrementa a
+            # época mesmo com status/cooldown idênticos — colisão
+            # de timestamp não ressuscita lease da época anterior
+            # (REV-011, simétrico a quota/transient/auth).
+            or (outcome == "timeout"
+                and (failures >= self._latency_threshold
+                     or lease is None))
         )
         self._conn.execute(
             "UPDATE provider_state SET status = ?, cooldown_until = ?,"

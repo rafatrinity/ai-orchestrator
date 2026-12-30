@@ -415,7 +415,12 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     breaker); sucesso que não é do half-open exclusivo nunca
     reabilita. Probe explícito tem o mesmo fencing:
     `record_probe_result` descarta resultado cuja época difere da
-    vigente, mesmo com cooldown já vencido (REV-009).
+    vigente, mesmo com cooldown já vencido (REV-009). Timeout que
+    rearma — limiar de latência ou falha de probe, mesmo abaixo do
+    limiar — incrementa a época como quota/transient/auth, mesmo
+    com status/`cooldown_until` idênticos (colisão de timestamp,
+    REV-011); timeout abaixo do limiar em HEALTHY não invalida
+    leases concorrentes.
 
 ## Autonomia e merge (estado atual)
 

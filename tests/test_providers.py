@@ -406,6 +406,54 @@ class ProviderGatewayTest(unittest.TestCase):
             "collide-half-open-api", "success", lease_id=sel.lease_id)
         self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
 
+    def test_timeout_rearm_bumps_epoch_on_timestamp_collision(self):
+        # REV-011: timeout que rearma incrementa a época mesmo com
+        # status/cooldown_until idênticos (colisão de timestamp),
+        # simétrico a quota/transient/auth.
+        self._register("timeout-collide-api")
+        self._record("timeout-collide-api", "quota",
+                     retry_after_seconds=60)
+        epoch_a = self.gateway.get_channel(
+            "timeout-collide-api").breaker_epoch
+        self.now = 1060.0  # cooldown vencido
+        # Rearm por timeout em ts=760: candidate 760+300=1060
+        # colide com o cooldown_until vigente e o status segue
+        # COOLDOWN_QUOTA — só a época distingue. (Via API pública o
+        # guard do probe barra ts anterior ao vencimento; a lógica
+        # de bump é exercitada direto, como os testes de lease SQL.)
+        with self.gateway._write():
+            row = self.gateway._require_row("timeout-collide-api")
+            result = self.gateway._apply_outcome(
+                row, "timeout", None, 760.0)
+        self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
+        self.assertEqual(result.cooldown_until, 1060.0)
+        channel = self.gateway.get_channel("timeout-collide-api")
+        self.assertGreater(channel.breaker_epoch, epoch_a)
+        # Probe novo sobre a época nova fecha normalmente.
+        fresh = self.gateway.acquire_probe("timeout-collide-api")
+        result = self.gateway.record_probe_result(fresh, success=True)
+        self.assertEqual(result.status, ProviderStatus.HEALTHY)
+
+        # Probe timeout abaixo do limiar de latência também rearma:
+        # cooldown vencido não fica aberto p/ probe imediato em loop.
+        self.now = 1000.0
+        self._register("timeout-probe-rearm-api")
+        self._record("timeout-probe-rearm-api", "quota",
+                     retry_after_seconds=60)
+        epoch_a = self.gateway.get_channel(
+            "timeout-probe-rearm-api").breaker_epoch
+        self.now = 1060.0
+        lease = self.gateway.acquire_probe("timeout-probe-rearm-api")
+        result = self.gateway.record_probe_result(
+            lease, success=False, failure_outcome="timeout")
+        self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
+        self.assertEqual(result.cooldown_until, 1360.0)
+        channel = self.gateway.get_channel("timeout-probe-rearm-api")
+        self.assertGreater(channel.breaker_epoch, epoch_a)
+        self.assertEqual(channel.consecutive_latency_failures, 1)
+        with self.assertRaises(GatewayError):
+            self.gateway.acquire_probe("timeout-probe-rearm-api")
+
     def test_record_outcome_rejects_expired_lease(self):
         # REV-002: resultado de lease expirada não aplica outcome.
         self._register()
