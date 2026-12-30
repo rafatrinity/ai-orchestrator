@@ -687,7 +687,7 @@ class Round3BlockersTest(unittest.TestCase):
         store.close()
         migrated = Store(db)
         try:
-            self.assertEqual(migrated.schema_version, 7)
+            self.assertEqual(migrated.schema_version, 8)
             rows = dict(migrated._conn.execute(
                 "SELECT lease_id, authorized_calls"
                 " FROM budget_reservations").fetchall())

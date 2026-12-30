@@ -28,12 +28,12 @@ class StoreTest(unittest.TestCase):
                                   head_sha=head)
 
     def test_migration_idempotent_and_reopen(self):
-        self.assertEqual(self.store.schema_version, 7)
+        self.assertEqual(self.store.schema_version, 8)
         self.store.migrate()
         self.store.migrate()
         self.store.close()
         self.store = Store(self.db)
-        self.assertEqual(self.store.schema_version, 7)
+        self.assertEqual(self.store.schema_version, 8)
 
     def test_future_schema_refused(self):
         conn = sqlite3.connect(self.db)
@@ -75,7 +75,7 @@ class StoreTest(unittest.TestCase):
                 conn.commit()
                 conn.close()
         self.store.migrate()
-        self.assertEqual(self.store.schema_version, 7)
+        self.assertEqual(self.store.schema_version, 8)
 
     def test_create_and_transition_happy_path_events(self):
         self._task_in_review()
@@ -402,7 +402,7 @@ class FencedLockTest(unittest.TestCase):
                      " WHERE key='schema_version'")
         conn.commit(); conn.close()
         migrated = Store(path)
-        self.assertEqual(migrated.schema_version, 7)
+        self.assertEqual(migrated.schema_version, 8)
         token = migrated.acquire_fenced_lock(
             "branch:main", "run-b", ttl_seconds=60, now=1000.0)
         self.assertEqual(token, 1)

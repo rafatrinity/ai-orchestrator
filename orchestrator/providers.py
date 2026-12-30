@@ -592,6 +592,22 @@ class ProviderGateway:
                     # half-open (#46): cooldown vencido, a chamada
                     # real do acquire é o probe (lease+orçamento
                     # normais; sucesso reabilita, transient rearma).
+                    # EXCLUSIVO (rodada 2): só com ZERO leases ativas
+                    # no canal — concurrency_limit não autoriza
+                    # stampede pós-cooldown nem lease concorrente
+                    # com probe/half-open em voo. acquire roda em
+                    # BEGIN IMMEDIATE, então checar+inserir é
+                    # atômico entre processos.
+                    if channel.in_flight > 0:
+                        lease = self._conn.execute(
+                            "SELECT MIN(expires_at) AS expiry FROM"
+                            " provider_leases WHERE channel_id = ?"
+                            " AND expires_at > ?",
+                            (channel.channel_id, ts),
+                        ).fetchone()
+                        if lease is not None and lease["expiry"] is not None:
+                            _note(float(lease["expiry"]))
+                        continue
                 else:
                     continue
             blocked_until = self._rate_blocked_until(
@@ -796,10 +812,16 @@ class ProviderGateway:
             if task_id is not None:
                 self._consume_budget_locked(task_id, costs, ts)
             lease_id = uuid.uuid4().hex
+            half_open = (
+                selection.channel.status is not ProviderStatus.HEALTHY)
             self._conn.execute(
                 "INSERT INTO provider_leases (lease_id, channel_id, probe,"
-                " acquired_at, expires_at) VALUES (?, ?, 0, ?, ?)",
-                (lease_id, selection.channel.channel_id, ts, ts + ttl),
+                " half_open, breaker_cooldown_until,"
+                " acquired_at, expires_at) VALUES (?, ?, 0, ?, ?, ?, ?)",
+                (lease_id, selection.channel.channel_id,
+                 1 if half_open else 0,
+                 selection.channel.cooldown_until if half_open else None,
+                 ts, ts + ttl),
             )
             # Reserva de pior caso: o orçamento já contou o custo
             # estimado; a reconciliação ajusta para o efetivo que o
@@ -818,7 +840,8 @@ class ProviderGateway:
                      costs["tokens"], ts),
                 )
             self._event(selection.channel.channel_id, "lease_acquired", ts,
-                        {"capability": capability, "task_id": task_id})
+                        {"capability": capability, "task_id": task_id,
+                         "half_open": half_open})
             channel = self._to_channel(
                 self._row(selection.channel.channel_id), ts
             )
@@ -863,7 +886,8 @@ class ProviderGateway:
             raise GatewayError("authorize_call consome pelo menos 1 request")
         with self._write():
             lease = self._conn.execute(
-                "SELECT channel_id, probe, expires_at FROM provider_leases"
+                "SELECT channel_id, probe, half_open,"
+                " breaker_cooldown_until, expires_at FROM provider_leases"
                 " WHERE lease_id = ?", (lease_id,)).fetchone()
             if lease is None or lease["probe"] != 0:
                 raise GatewayError(f"lease inexistente/de probe: {lease_id!r}")
@@ -894,6 +918,30 @@ class ProviderGateway:
                            if first else costs["tokens"]),
             }
             row = self._require_row(lease["channel_id"])
+            # Época do breaker (#46 rodada 2): chamada nova não sai
+            # sob lease cuja época já foi rearmada/substituída —
+            # half-open só enquanto prova o cooldown do snapshot;
+            # lease normal não chama com cooldown futuro vigente.
+            status = ProviderStatus(row["status"])
+            if status in (ProviderStatus.DISABLED,
+                          ProviderStatus.DEGRADED_AUTH):
+                raise GatewayError(
+                    f"canal {status.value}; chamada nova recusada")
+            if lease["half_open"]:
+                if (status not in _PROBEABLE
+                        or row["cooldown_until"] is None
+                        or row["cooldown_until"]
+                        != lease["breaker_cooldown_until"]
+                        or row["cooldown_until"] > ts):
+                    raise GatewayError(
+                        "lease half-open de época vencida/rearmada;"
+                        " chamada nova exige acquire novo")
+            elif (status in _PROBEABLE
+                    and row["cooldown_until"] is not None
+                    and row["cooldown_until"] > ts):
+                raise GatewayError(
+                    "cooldown rearmado após o acquire; chamada nova"
+                    " sob lease antiga recusada")
             blocked = self._rate_blocked_until(
                 row, ts, delta["requests"], delta["tokens"])
             if blocked is not None:
@@ -971,10 +1019,12 @@ class ProviderGateway:
         lease_id = _nonempty(lease_id, field="lease_id")
         with self._write():
             row = self._require_row(channel_id)
-            self._release_lease_locked(lease_id, row["channel_id"], ts)
+            lease = self._release_lease_locked(
+                lease_id, row["channel_id"], ts)
             if actuals:
                 self._reconcile_locked(lease_id, actuals, ts)
-            result = self._apply_outcome(row, outcome, retry_after, ts)
+            result = self._apply_outcome(
+                row, outcome, retry_after, ts, lease=lease)
             self._event(row["channel_id"], f"outcome_{outcome}", ts,
                         {"status": result.status.value,
                          "cooldown_until": result.cooldown_until})
@@ -982,11 +1032,12 @@ class ProviderGateway:
 
     def _release_lease_locked(
         self, lease_id: str, channel_id: str, ts: float
-    ) -> None:
+    ):
         lease_id = _nonempty(lease_id, field="lease_id")
         row = self._conn.execute(
-            "SELECT channel_id, probe, expires_at FROM provider_leases"
-            " WHERE lease_id = ?",
+            "SELECT channel_id, probe, half_open,"
+            " breaker_cooldown_until, acquired_at, expires_at"
+            " FROM provider_leases WHERE lease_id = ?",
             (lease_id,),
         ).fetchone()
         if row is None:
@@ -1009,37 +1060,55 @@ class ProviderGateway:
         self._conn.execute(
             "DELETE FROM provider_leases WHERE lease_id = ?", (lease_id,)
         )
+        return row
 
     def _apply_outcome(
-        self, row, outcome: str, retry_after: float | None, ts: float
+        self, row, outcome: str, retry_after: float | None, ts: float,
+        *, lease=None,
     ) -> OutcomeResult:
         channel_id = row["channel_id"]
         status = ProviderStatus(row["status"])
         if status in (ProviderStatus.DISABLED, ProviderStatus.DEGRADED_AUTH):
-            # Outcome avulso não muda esses estados: DISABLED só sai
-            # por enable manual (restaurando o estado anterior) e
+            # Resultado de lease anterior ao disable/auth (#46
+            # rodada 2): descartado sem crash e sem sobrescrever —
+            # lease já consumida e orçamento reconciliado pelo
+            # chamador. DISABLED só sai por enable manual e
             # DEGRADED_AUTH só por recover_auth explícito.
-            raise GatewayError(
-                f"outcome não altera canal {status.value}; "
-                "recuperação é explícita, sem loop"
-            )
+            return OutcomeResult(
+                channel_id, status, row["cooldown_until"])
+        if lease is not None and status in _PROBEABLE:
+            # Época divergente = resultado velho: lease normal da
+            # era HEALTHY (snapshot NULL) ou half-open de cooldown
+            # já rearmado não reabilita, não rearma de novo, não
+            # estende nem troca o estado — devolve o estado vigente.
+            # Só a lease half-open exclusiva do snapshot vigente
+            # (cooldown vencido) aplica outcome sobre canal degradado.
+            if not (lease["half_open"]
+                    and lease["breaker_cooldown_until"] is not None
+                    and lease["breaker_cooldown_until"]
+                    == row["cooldown_until"]
+                    and row["cooldown_until"] <= ts):
+                # Exceção fail-safe: auth/quota de lease velha são
+                # sinal duro e só apertam o breaker (auth degrada,
+                # quota nunca encurta cooldown) — aplicar é seguro.
+                if outcome not in ("auth", "quota"):
+                    return OutcomeResult(
+                        channel_id, status, row["cooldown_until"])
+        if (lease is not None and lease["half_open"]
+                and status is ProviderStatus.HEALTHY
+                and outcome != "success"):
+            # Canal já reabilitado por outra via enquanto o
+            # half-open voava: falha velha não degrada de novo.
+            return OutcomeResult(channel_id, status, None)
         failures = int(row["consecutive_latency_failures"])
         cooldown_until = row["cooldown_until"]
         last_error = row["last_error_kind"]
         notify = False
 
         if outcome == "success":
-            if status is not ProviderStatus.HEALTHY and not (
-                status in _PROBEABLE and cooldown_until is not None
-                and cooldown_until <= ts
-            ):
-                raise GatewayError(
-                    f"sucesso avulso não reabilita canal {status.value}; "
-                    "cooldown/degradado volta por probe/half-open após "
-                    "vencer, DEGRADED_AUTH por recuperação explícita"
-                )
-            # Half-open (#46): a chamada real pós-cooldown é o probe;
-            # sucesso reabilita na mesma transação do outcome.
+            # Só chega aqui HEALTHY, probe (lease=None, guardado em
+            # record_probe_result) ou half-open exclusivo do
+            # snapshot vigente: sucesso reabilita na mesma transação.
             status = ProviderStatus.HEALTHY
             failures, cooldown_until, last_error = 0, None, None
         elif outcome == "quota":
@@ -1152,12 +1221,13 @@ class ProviderGateway:
                 )
             active_probe = self._conn.execute(
                 "SELECT 1 FROM provider_leases WHERE channel_id = ?"
-                " AND probe = 1 AND expires_at > ?",
+                " AND (probe = 1 OR half_open = 1) AND expires_at > ?",
                 (row["channel_id"], ts),
             ).fetchone()
             if active_probe is not None:
                 raise GatewayError(
-                    f"já há probe em andamento para {row['channel_id']!r}"
+                    f"já há probe/half-open em andamento para"
+                    f" {row['channel_id']!r}"
                 )
             if self._in_flight(row["channel_id"], ts) >= int(
                 row["concurrency_limit"]
@@ -1169,8 +1239,10 @@ class ProviderGateway:
             lease_id = uuid.uuid4().hex
             self._conn.execute(
                 "INSERT INTO provider_leases (lease_id, channel_id, probe,"
-                " acquired_at, expires_at) VALUES (?, ?, 1, ?, ?)",
-                (lease_id, row["channel_id"], ts, ts + ttl),
+                " half_open, breaker_cooldown_until,"
+                " acquired_at, expires_at) VALUES (?, ?, 1, 0, ?, ?, ?)",
+                (lease_id, row["channel_id"], row["cooldown_until"],
+                 ts, ts + ttl),
             )
             self._event(row["channel_id"], "probe_acquired", ts, {})
             return lease_id

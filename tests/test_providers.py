@@ -418,15 +418,22 @@ class ProviderGatewayTest(unittest.TestCase):
         self.assertEqual(result.cooldown_until, -700.0)
 
     def test_success_avulso_does_not_bypass_breaker(self):
-        # #46: antes de vencer, sucesso avulso não fura; vencido, a
-        # chamada real do acquire é half-open e sucesso reabilita.
+        # #46: sucesso de lease que não é o half-open exclusivo é
+        # descartado (sem crash, sem reabilitar) antes e depois do
+        # cooldown vencer; só o half-open do acquire reabilita.
         self._register()
         self._record("gemini-api", "quota",
                                     retry_after_seconds=60)
-        with self.assertRaises(GatewayError):
-            self._record("gemini-api", "success")
-        self.now = 2000.0  # cooldown vencido: half-open
         result = self._record("gemini-api", "success")
+        self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
+        self.assertEqual(result.cooldown_until, 1060.0)
+        self.now = 2000.0  # cooldown vencido
+        result = self._record("gemini-api", "success")
+        self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
+        sel = self.gateway.acquire("code")
+        self.assertTrue(sel.available)
+        result = self.gateway.record_outcome(
+            "gemini-api", "success", lease_id=sel.lease_id)
         self.assertEqual(result.status, ProviderStatus.HEALTHY)
         self.assertIsNone(result.cooldown_until)
 
@@ -452,6 +459,89 @@ class ProviderGatewayTest(unittest.TestCase):
             "gemini-api", "success", lease_id=sel.lease_id)
         self.assertEqual(result.status, ProviderStatus.HEALTHY)
 
+    def test_half_open_exclusive_no_concurrent_leases(self):
+        # Rodada 2: concurrency_limit=4 não autoriza stampede
+        # pós-cooldown — um único half-open, atômico entre
+        # conexões/processos (BEGIN IMMEDIATE), probe idem.
+        import threading
+        self._register(concurrency_limit=4)
+        self._record("gemini-api", "transient", retry_after_seconds=60)
+        self.now = 1061.0
+        results, errors = [], []
+        barrier = threading.Barrier(8)
+        def worker():
+            store = Store(self.db)
+            try:
+                gw = ProviderGateway(store, clock=lambda: self.now)
+                barrier.wait(timeout=10)
+                results.append(gw.acquire("code"))
+            except Exception as exc:  # noqa: BLE001 - coletado p/ assert
+                errors.append(exc)
+            finally:
+                store.close()
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for th in threads: th.start()
+        for th in threads: th.join(timeout=30)
+        self.assertEqual(errors, [])
+        winners = [r for r in results if r.available]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(
+            self.gateway.get_channel("gemini-api").in_flight, 1)
+        # Probe não concorre com half-open em voo.
+        with self.assertRaises(GatewayError):
+            self.gateway.acquire_probe("gemini-api")
+        # Transient do vencedor rearma; próximo half-open só após
+        # vencer de novo, e probe em voo bloqueia acquire.
+        self.gateway.record_outcome(
+            "gemini-api", "transient", lease_id=winners[0].lease_id,
+            retry_after_seconds=60)
+        self.assertFalse(self.gateway.acquire("code").available)
+        self.now = 1122.0
+        probe = self.gateway.acquire_probe("gemini-api")
+        self.assertFalse(self.gateway.acquire("code").available)
+        self.gateway.record_probe_result(probe, success=True)
+        self.assertTrue(self.gateway.acquire("code").available)
+
+    def test_stale_results_after_rearm_are_safe(self):
+        # Rodada 2: leases da era HEALTHY reportando depois do
+        # rearm não reabilitam, não estendem, não crasham; lease é
+        # consumida. Auth/quota velhos só apertam (fail-safe).
+        self._register(concurrency_limit=4)
+        leases = [self.gateway.acquire("code").lease_id
+                  for _ in range(4)]
+        result = self.gateway.record_outcome(
+            "gemini-api", "transient", lease_id=leases[0],
+            retry_after_seconds=600)
+        self.assertEqual(result.cooldown_until, 1600.0)
+        for lease_id, outcome in ((leases[1], "success"),
+                                  (leases[2], "transient"),
+                                  (leases[3], "timeout")):
+            result = self.gateway.record_outcome(
+                "gemini-api", outcome, lease_id=lease_id,
+                retry_after_seconds=9999)
+            self.assertEqual(
+                result.status, ProviderStatus.DEGRADED_LATENCY)
+            self.assertEqual(result.cooldown_until, 1600.0)
+            self.assertFalse(self._lease_exists(lease_id))
+        # Chamada nova sob lease antiga após rearm: recusada.
+        import uuid as _uuid
+        old = _uuid.uuid4().hex
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "INSERT INTO provider_leases (lease_id, channel_id, probe,"
+            " half_open, breaker_cooldown_until, acquired_at,"
+            " expires_at) VALUES (?, 'gemini-api', 0, 0, NULL, ?, ?)",
+            (old, self.now, self.now + 3600))
+        conn.execute(
+            "INSERT INTO budget_reservations (lease_id, task_id,"
+            " channel_id, reserved_rounds, reserved_requests,"
+            " reserved_tokens, created_at)"
+            " VALUES (?, 't-stale', 'gemini-api', 0, 1, 0, ?)",
+            (old, self.now))
+        conn.commit(); conn.close()
+        with self.assertRaises(GatewayError):
+            self.gateway.authorize_call(old)
+
     # -- circuit breaker: auth ----------------------------------------
 
     def test_auth_degrades_without_loop_and_recovers_explicitly(self):
@@ -466,10 +556,11 @@ class ProviderGatewayTest(unittest.TestCase):
         self.assertEqual(self.gateway.probe_candidates(), [])
         with self.assertRaises(GatewayError):
             self.gateway.acquire_probe("gemini-api")
-        with self.assertRaises(GatewayError):
-            self._record("gemini-api", "success")
-        # A lease da tentativa recusada continua vigente (rollback).
-        self.assertTrue(self.gateway.release(self._last_lease))
+        # Sucesso velho descartado sem crash: estado preservado e
+        # lease consumida (não fica pendurada até expirar).
+        result = self._record("gemini-api", "success")
+        self.assertEqual(result.status, ProviderStatus.DEGRADED_AUTH)
+        self.assertFalse(self._lease_exists(self._last_lease))
         result = self.gateway.recover_auth("gemini-api")
         self.assertEqual(result.status, ProviderStatus.HEALTHY)
         self.assertTrue(self.gateway.select("review").available)
@@ -519,8 +610,8 @@ class ProviderGatewayTest(unittest.TestCase):
                                     retry_after_seconds=600)
         result = self.gateway.set_disabled("gemini-api", True)
         self.assertEqual(result.status, ProviderStatus.DISABLED)
-        with self.assertRaises(GatewayError):
-            self._record("gemini-api", "success")
+        result = self._record("gemini-api", "success")
+        self.assertEqual(result.status, ProviderStatus.DISABLED)
         result = self.gateway.set_disabled("gemini-api", False)
         # Alternar o kill-switch não fura o cooldown.
         self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
@@ -707,7 +798,7 @@ class ProviderGatewayTest(unittest.TestCase):
         conn.commit()
         conn.close()
         self.store = Store(self.db)
-        self.assertEqual(self.store.schema_version, 7)
+        self.assertEqual(self.store.schema_version, 8)
         self.assertIsNotNone(self.store.get_task("t1"))
         self.gateway = ProviderGateway(self.store, clock=lambda: self.now)
         self._register()

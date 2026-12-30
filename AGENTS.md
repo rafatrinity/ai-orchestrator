@@ -399,7 +399,13 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     failed da rodada, e `resume` na mesma task após vencer faz
     half-open — a chamada real do `acquire` é o probe (lease e
     orçamento normais; sucesso reabilita, transient rearma).
-    Sucesso antes do cooldown vencer não fura o breaker.
+    Half-open é exclusivo e atômico: só com zero leases ativas no
+    canal (concurrency não autoriza stampede nem lease concorrente
+    com probe), lease marcada `half_open` com snapshot do cooldown
+    provado (schema v8). Resultado de lease de época anterior ao
+    rearm é descartado sem crash e sem sobrescrever o estado
+    vigente (auth/quota velhos só apertam o breaker); sucesso que
+    não é do half-open exclusivo nunca reabilita.
 
 ## Autonomia e merge (estado atual)
 

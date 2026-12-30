@@ -4,7 +4,8 @@ Estado operacional (tarefas, eventos, runs, locks, registros de gate,
 estado de provedores/leases/orçamentos do gateway — schema v2;
 rodadas de review persistidas por PR — schema v3; reservas de
 orçamento/uso por canal — schema v4; missões do walking
-skeleton — schema v7) vive
+skeleton — schema v5; fencing de locks — v7;
+lease half-open exclusiva — v8) vive
 fora do repositório versionado: o caminho default é
 ``~/.local/state/ai-orchestrator/state.sqlite3`` (ou a variável de
 ambiente ``ORCHESTRATOR_STATE_DB``); testes passam um caminho tmp.
@@ -59,7 +60,7 @@ from .states import (
     transition as _check_transition,
 )
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _GATED_TARGETS = frozenset({TaskState.READY_TO_MERGE, TaskState.MERGED})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -175,6 +176,8 @@ CREATE TABLE IF NOT EXISTS provider_leases (
     lease_id TEXT PRIMARY KEY,
     channel_id TEXT NOT NULL REFERENCES provider_state(channel_id),
     probe INTEGER NOT NULL DEFAULT 0 CHECK (probe IN (0, 1)),
+    half_open INTEGER NOT NULL DEFAULT 0 CHECK (half_open IN (0, 1)),
+    breaker_cooldown_until REAL,
     acquired_at REAL NOT NULL,
     expires_at REAL NOT NULL
 );
@@ -395,6 +398,24 @@ class Store:
                     "ALTER TABLE locks ADD COLUMN fencing_token"
                     " INTEGER NOT NULL DEFAULT 0"
                     " CHECK (fencing_token >= 0)")
+            # v7 -> v8: lease half-open exclusiva (#46 rodada 2).
+            # half_open marca a única chamada real pós-cooldown;
+            # breaker_cooldown_until é o snapshot do cooldown que
+            # ela está provando — resultado de lease de época
+            # anterior (snapshot divergente) não sobrescreve um
+            # cooldown rearmado. Lease legada migra normal (0/NULL):
+            # resultado dela nunca reabilita canal degradado.
+            pcols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(provider_leases)")}
+            if pcols and "half_open" not in pcols:
+                conn.execute(
+                    "ALTER TABLE provider_leases ADD COLUMN half_open"
+                    " INTEGER NOT NULL DEFAULT 0"
+                    " CHECK (half_open IN (0, 1))")
+            if pcols and "breaker_cooldown_until" not in pcols:
+                conn.execute(
+                    "ALTER TABLE provider_leases ADD COLUMN"
+                    " breaker_cooldown_until REAL")
             # DDL é todo IF NOT EXISTS (v1 -> v2 só acrescenta tabelas);
             # a versão gravada avança na mesma transação.
             conn.execute(
