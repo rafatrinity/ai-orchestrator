@@ -380,6 +380,11 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     Rodada 2: conteúdo dentro do placeholder de gitlink bloqueia
     (nunca descartado em silêncio) e `OSError` de corrida em
     `list_files` (iteração/`is_dir`) vira truncamento explícito.
+    Rodada 3: a checagem do placeholder fixa o diretório por fd
+    (`O_DIRECTORY|O_NOFOLLOW` por componente via `dir_fd`,
+    `scandir(fd)`) — trocar o placeholder por symlink entre
+    conferir e listar (TOCTOU) não redireciona a listagem, e
+    symlink já presente na abertura bloqueia como substituição.
     Modo real (`--gemini`/`--github`) nunca tem autor fake:
     `fake-anthropic` só capability `review` e
     `require_real_author` recusa autor simulado antes de chamar.

@@ -1042,6 +1042,60 @@ class PreMission41Test(unittest.TestCase):
             with self.assertRaises(HarnessError):
                 box.diff()
 
+    def test_gitlink_placeholder_swap_toctou(self):
+        # REV-005 rodada 3: placeholder trocado por symlink
+        # (p/ diretório com conteúdo) entre abrir e listar não
+        # redireciona a checagem — scandir(fd) lista o
+        # diretório fixado; symlink já presente na abertura
+        # bloqueia como substituição.
+        import orchestrator.harness as harness
+        from unittest import mock
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        fake_sha = "1234567890abcdef1234567890abcdef12345678"
+        subprocess.run(
+            ["git", "-C", str(self.repo), "update-index", "--add",
+             "--cacheinfo", f"160000,{fake_sha},sub"],
+            check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm",
+                        "gitlink"], check=True, env=env)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            elsewhere = box.worktree / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / "novo.py").write_text("x=1\n")
+            real_open = os.open
+            swapped = []
+
+            def swapping_open(path, flags, mode=0o777, *,
+                              dir_fd=None):
+                fd = real_open(path, flags, mode, dir_fd=dir_fd)
+                if path == "sub" and dir_fd is not None \
+                        and not swapped:
+                    swapped.append(True)
+                    (box.worktree / "sub").rename(
+                        box.worktree / "sub-real")
+                    (box.worktree / "sub").symlink_to("elsewhere")
+                return fd
+
+            with mock.patch.object(harness.os, "open",
+                                   swapping_open):
+                sha = box.commit("swap no placeholder")
+            self.assertTrue(swapped)
+            tree = subprocess.run(
+                ["git", "-C", str(self.repo), "ls-tree", sha],
+                capture_output=True, text=True, check=True).stdout
+            self.assertIn(f"160000 commit {fake_sha}\tsub", tree)
+        with Sandbox(self.repo, self.profile,
+                     base_sha=head(self.repo)) as box:
+            import shutil
+            shutil.rmtree(box.worktree / "sub")
+            (box.worktree / "elsewhere").mkdir()
+            (box.worktree / "sub").symlink_to("elsewhere")
+            with self.assertRaises(HarnessError):
+                box.commit("symlink no placeholder")
+
     def test_list_files_oserror_race_explicit(self):
         # REV-004 rodada 2: OSError na iteração/is_dir vira
         # truncamento explícito, não exceção crua.

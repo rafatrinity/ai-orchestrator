@@ -598,37 +598,67 @@ class Sandbox:
                 continue
             path = self.worktree / rel
             if rel in gitlinks:
-                # REV-003: gitlink preservado como está; se o
-                # worktree o substituiu por arquivo/symlink,
-                # bloqueia — nunca apaga nem converte em silêncio.
-                if path.is_dir() and not path.is_symlink():
-                    # REV-005: conteúdo dentro do placeholder
-                    # seria descartado em silêncio ao preservar
-                    # o gitlink — bloqueia, nunca perde arquivo.
+                # REV-003/005: gitlink preservado como está;
+                # remoção/conversão/conteúdo no placeholder
+                # bloqueia. A checagem fixa o diretório por fd
+                # (O_DIRECTORY|O_NOFOLLOW por componente, via
+                # dir_fd) e lista com scandir(fd): trocar o
+                # placeholder por symlink entre conferir e
+                # listar (TOCTOU) não redireciona a listagem —
+                # o fd aponta p/ o diretório aberto, e symlink
+                # já presente na abertura é recusado (ELOOP).
+                flags = (os.O_RDONLY | os.O_DIRECTORY
+                         | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    fd = os.open(self.worktree, flags)
                     try:
-                        with os.scandir(path) as inner:
-                            has_content = next(inner, None) is not None
-                    except OSError as exc:
-                        raise HarnessError(
-                            f"gitlink ilegível no worktree: {rel}"
-                        ) from exc
-                    if has_content:
-                        raise HarnessError(
-                            f"conteúdo dentro do placeholder de "
-                            f"gitlink: {rel}; submódulo não é "
-                            "materializado — mover o conteúdo p/ "
-                            "fora ou decisão humana")
-                    entries.append(
-                        f"160000 {gitlinks[rel]}\t".encode()
-                        + rel.encode() + b"\0")
-                    continue
-                if not path.exists() and not path.is_symlink():
+                        for part in rel.split("/"):
+                            nxt = os.open(part, flags, dir_fd=fd)
+                            os.close(fd)
+                            fd = nxt
+                    except BaseException:
+                        os.close(fd)
+                        raise
+                except FileNotFoundError as exc:
                     raise HarnessError(
                         f"gitlink removido do worktree: {rel}; "
-                        "deleção de submódulo exige decisão humana")
-                raise HarnessError(
-                    f"gitlink substituído no worktree: {rel}; "
-                    "conversão de submódulo bloqueada")
+                        "deleção de submódulo exige decisão humana"
+                    ) from exc
+                except (NotADirectoryError, OSError) as exc:
+                    import errno as _errno
+                    if isinstance(exc, NotADirectoryError) or \
+                            exc.errno == _errno.ELOOP:
+                        raise HarnessError(
+                            f"gitlink substituído no worktree: "
+                            f"{rel}; conversão de submódulo "
+                            "bloqueada") from exc
+                    raise HarnessError(
+                        f"gitlink ilegível no worktree: {rel}"
+                    ) from exc
+                try:
+                    # scandir(fd) assume o fd: fechar o iterador
+                    # fecha o fd; se nem abrir, fecha aqui.
+                    try:
+                        inner = os.scandir(fd)
+                    except BaseException:
+                        os.close(fd)
+                        raise
+                    with inner:
+                        has_content = next(inner, None) is not None
+                except OSError as exc:
+                    raise HarnessError(
+                        f"gitlink ilegível no worktree: {rel}"
+                    ) from exc
+                if has_content:
+                    raise HarnessError(
+                        f"conteúdo dentro do placeholder de "
+                        f"gitlink: {rel}; submódulo não é "
+                        "materializado — mover o conteúdo p/ "
+                        "fora ou decisão humana")
+                entries.append(
+                    f"160000 {gitlinks[rel]}\t".encode()
+                    + rel.encode() + b"\0")
+                continue
             if path.is_symlink():
                 mode, content = "120000", os.readlink(path).encode()
             elif path.is_file():
