@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 2,
+  "round": 3,
   "docs_sync": "SYNCED",
-  "head_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c",
+  "head_sha": "9b925c79f37bbcbbd96dfeac8a7ed92fa7744660",
   "items": [
     {
       "id": "REV-001",
@@ -12,7 +12,7 @@
       "category": "pre-missao",
       "location": "orchestrator/harness.py",
       "description": "teto tool-loop por lote furava MAX_TOOL_CALLS",
-      "suggested_fix": "teto por operação em _run_tool_calls + orçamento de chars truncado ao restante",
+      "suggested_fix": "teto por operação",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
     },
@@ -22,7 +22,7 @@
       "category": "pre-missao",
       "location": "orchestrator/harness.py",
       "description": "read_file seguia symlink",
-      "suggested_fix": "O_NOFOLLOW por componente via dir_fd, leitura limitada",
+      "suggested_fix": "O_NOFOLLOW por componente",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
     },
@@ -32,7 +32,7 @@
       "category": "pre-missao",
       "location": "orchestrator/harness.py",
       "description": "gitlink apagado/convertido em silêncio",
-      "suggested_fix": "placeholder no populate, preservação no _build_tree, remoção/conversão bloqueia",
+      "suggested_fix": "placeholder+preservação, remoção bloqueia",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
     },
@@ -41,10 +41,20 @@
       "severity": "BLOCKER",
       "category": "pre-missao",
       "location": "orchestrator/harness.py",
-      "description": "list_files truncava em silêncio",
-      "suggested_fix": "retorno {files,truncated,reason,limit}",
+      "description": "list_files truncava em silêncio e OSError de corrida vazava",
+      "suggested_fix": "truncated/reason + OSError iteração/is_dir explícito",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
+      "commit_sha": "9b925c79f37bbcbbd96dfeac8a7ed92fa7744660"
+    },
+    {
+      "id": "REV-005",
+      "severity": "BLOCKER",
+      "category": "pre-missao",
+      "location": "orchestrator/harness.py",
+      "description": "conteúdo dentro do placeholder gitlink descartado em silêncio",
+      "suggested_fix": "conteúdo no placeholder bloqueia commit/diff",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "9b925c79f37bbcbbd96dfeac8a7ed92fa7744660"
     }
   ]
 }
