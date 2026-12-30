@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 4,
+  "round": 5,
   "docs_sync": "SYNCED",
-  "head_sha": "c737f9e960851084f59cc7c8dcf37ad97a8118e8",
+  "head_sha": "ce5eadc4865a5a8ba32eb6da05afd57970bbb0a2",
   "items": [
     {
       "id": "REV-001",
@@ -55,6 +55,16 @@
       "suggested_fix": "época monotônica breaker_epoch (schema v9) como fencing token na lease; transição/rearm incrementa mesmo com timestamp idêntico; teste de colisão",
       "disposition": "FIXED_IN_PR",
       "commit_sha": "c737f9e960851084f59cc7c8dcf37ad97a8118e8"
+    },
+    {
+      "id": "REV-011",
+      "severity": "BLOCKER",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "timeout que rearma não incrementava breaker_epoch com status/cooldown_until idênticos (colisão de timestamp); probe timeout abaixo do limiar nem rearmava",
+      "suggested_fix": "rearm por timeout (limiar ou falha de probe) incrementa época como quota/transient/auth; testes de colisão e de rearm de probe",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "ce5eadc4865a5a8ba32eb6da05afd57970bbb0a2"
     }
   ]
 }
