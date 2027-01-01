@@ -2,9 +2,9 @@
   "verdict": "CHANGES_REQUESTED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 5,
+  "round": 6,
   "docs_sync": "SYNCED",
-  "head_sha": "ce5eadc4865a5a8ba32eb6da05afd57970bbb0a2",
+  "head_sha": "f2f62b28106a2c256716a900c1b776951c2f7aef",
   "items": [
     {
       "id": "REV-001",
@@ -62,9 +62,21 @@
       "category": "concurrency",
       "location": "orchestrator/providers.py",
       "description": "timeout que rearma não incrementava breaker_epoch com status/cooldown_until idênticos (colisão de timestamp); probe timeout abaixo do limiar nem rearmava",
-      "suggested_fix": "rearm por timeout (limiar ou falha de probe) incrementa época como quota/transient/auth; testes de colisão e de rearm de probe",
+      "suggested_fix": "rearm por timeout (limiar ou falha de probe) incrementa época como quota/transient/auth; evidência rodada 6: teste público reproduzível (leases HEALTHY, limiar preparado, quota concorrente, timeout/sucesso de época anterior descartados, probe timeout com colisão exata de timestamp), sem mudança de lógica",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "ce5eadc4865a5a8ba32eb6da05afd57970bbb0a2"
+      "commit_sha": "f2f62b28106a2c256716a900c1b776951c2f7aef"
     }
-  ]
+  ],
+  "round_cap_exception": {
+    "authorized_by": "Rafael",
+    "date": "2027-01-01",
+    "reason": "rodada extra só para teste público reproduzível da colisão de timeout (REV-011), sem mudança de lógica",
+    "ref": "decisão do owner em 2027-01-01 (rodada extra só teste público)",
+    "max_round": 6,
+    "evidence": {
+      "type": "github_issue_comment",
+      "pr_number": 47,
+      "comment_id": 8273100095
+    }
+  }
 }
