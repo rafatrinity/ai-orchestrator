@@ -1417,7 +1417,13 @@ class GeminiAdapter:
             return "quota", "", _retry_after(headers, payload)
         if status in (401, 403):
             return "auth", "", None
+        if status in (408, 500, 502, 503, 504):
+            # Transitório do provedor (#46): cooldown+retomada na
+            # mesma missão, status registrado na evidência.
+            self._last_http_status = status
+            return "transient", "", _retry_after(headers, payload)
         if status != 200:
+            self._last_http_status = status
             return "error", "", None
         parts: list[str] = []
         for cand in payload.get("candidates") or []:
@@ -1488,6 +1494,7 @@ class GeminiAdapter:
     def author(self, ctx: dict[str, Any]) -> AuthorResult:
         self.calls, self._tokens, self._usage_unknown = 0, 0, False
         self._simulated_calls = False
+        self._last_http_status = None
         issue = ctx.get("issue") or {}
         evidence: dict[str, Any] = {
             "self_verification": [], "sandbox": None,
@@ -1547,13 +1554,16 @@ class GeminiAdapter:
                     outcome, text, retry = self._generate(
                         prompt, ctx.get("authorize_call"), call_limit)
                     if outcome != "success":
+                        evidence["http_status"] = self._last_http_status
                         return AuthorResult(
                             head_sha="0" * 40,
-                            summary=f"gemini {outcome}",
+                            summary=f"gemini {outcome} "
+                                    f"http_status={self._last_http_status}",
                             outcome=outcome, retry_after_seconds=retry,
                             actual_requests=self.calls,
                             actual_tokens=self._actual_tokens(),
-                            evidence=evidence)
+                            evidence=evidence,
+                            http_status=self._last_http_status)
                     try:
                         parsed = self._parse_json(text)
                     except ValueError as exc:
@@ -1642,6 +1652,7 @@ class GeminiAdapter:
     def review(self, ctx: dict[str, Any]) -> ReviewResult:
         self.calls, self._tokens, self._usage_unknown = 0, 0, False
         self._simulated_calls = False
+        self._last_http_status = None
         prompt = (
             "Você é revisor adversarial. Responda SOMENTE JSON "
             "{\"verdict\": \"APPROVED\"|\"CHANGES_REQUESTED\", "
@@ -1659,7 +1670,8 @@ class GeminiAdapter:
             return ReviewResult(review={}, outcome=outcome,
                                 retry_after_seconds=retry,
                                 actual_requests=self.calls,
-                                actual_tokens=self._actual_tokens())
+                                actual_tokens=self._actual_tokens(),
+                                http_status=self._last_http_status)
         try:
             data = self._parse_json(text)
         except ValueError:

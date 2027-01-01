@@ -79,8 +79,11 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     `COOLDOWN_QUOTA` com `cooldown_until` exato que nunca encurta;
     cooldown vencido só habilita probe, e só sucesso de probe
     reabilita — resultado de probe só vale se o canal ainda estiver
-    probeável com cooldown vencido ao registrar (disable/auth/
-    cooldown novo em voo descartam o resultado velho), e outcome
+    probeável na mesma época monotônica do acquire ao registrar
+    (disable/auth/cooldown novo em voo descartam o resultado
+    velho, mesmo que o cooldown novo já tenha vencido ou tenha o
+    mesmo `cooldown_until` do anterior — fencing token
+    `breaker_epoch`, schema v9, REV-009/rodada 4), e outcome
     normal não fecha lease de probe nem lease expirada.
     Auth/CAPTCHA marca `DEGRADED_AUTH` sem expiração nem
     probe (recuperação explícita, notificação ao humano pelo
@@ -391,6 +394,33 @@ processo que ele impõe aos outros. GitHub é a fonte de verdade.
     Watchdog de storage: entrada que some entre scandir/stat
     (race sob carga) não é "não-verificável" — só diretório
     ilegível esconde conteúdo e mata fail-closed.
+21. **Transitório do provedor (issue #46).** 408/500/502/503/504
+    é outcome `transient` com `http_status` registrado (evidência
+    e `blocked_reason`), nunca `error` genérico: canal entra em
+    cooldown curto (Retry-After ou cooldown de latência), missão
+    estaciona com `next_available_at` sem marcar o canal como
+    failed da rodada, e `resume` na mesma task após vencer faz
+    half-open — a chamada real do `acquire` é o probe (lease e
+    orçamento normais; sucesso reabilita, transient rearma).
+    Half-open é exclusivo e atômico: só com zero leases ativas no
+    canal (concurrency não autoriza stampede nem lease concorrente
+    com probe), lease marcada `half_open` com a época provada.
+    Fencing é por época monotônica (`breaker_epoch` em
+    `provider_state`, incrementada a cada transição/rearm —
+    inclusive rearm com `cooldown_until` idêntico, colisão de
+    timestamp — e gravada na lease como token, schema v9; lease
+    legada sem época nunca fecha probe/half-open). Resultado de
+    lease de época anterior ao rearm é descartado sem crash e sem
+    sobrescrever o estado vigente (auth/quota velhos só apertam o
+    breaker); sucesso que não é do half-open exclusivo nunca
+    reabilita. Probe explícito tem o mesmo fencing:
+    `record_probe_result` descarta resultado cuja época difere da
+    vigente, mesmo com cooldown já vencido (REV-009). Timeout que
+    rearma — limiar de latência ou falha de probe, mesmo abaixo do
+    limiar — incrementa a época como quota/transient/auth, mesmo
+    com status/`cooldown_until` idênticos (colisão de timestamp,
+    REV-011); timeout abaixo do limiar em HEALTHY não invalida
+    leases concorrentes.
 
 ## Autonomia e merge (estado atual)
 

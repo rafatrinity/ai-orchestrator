@@ -93,6 +93,44 @@ class MissionTest(unittest.TestCase):
         channel = self.gateway.get_channel("fake-anthropic", now=1000.0)
         self.assertEqual(channel.status.value, "COOLDOWN_QUOTA")
 
+    def test_transient_503_cooldown_resume_same_mission(self):
+        # #46: canal único de código leva 503, missão estaciona com
+        # status/cooldown registrados e retoma na MESMA task após
+        # vencer (half-open), sem marcar canal como failed.
+        now = [1000.0]
+        store = Store(Path(self.tmp.name) / "t46.sqlite3")
+        gateway = ProviderGateway.from_profile(
+            store, self.profile, clock=lambda: now[0])
+        gateway.register_channel(
+            "fake-google", provider="fake", model="gemini-fake",
+            channel="api", family="google",
+            capabilities=["code", "review"], now=1000.0)
+        gateway.register_channel(
+            "fake-anthropic", provider="fake", model="claude-fake",
+            channel="api", family="anthropic",
+            capabilities=["review"], now=1000.0)
+        adapters = {
+            "fake-google": FakeAgentAdapter(author_script=[AuthorResult(
+                head_sha="a" * 40, summary="503", outcome="transient",
+                retry_after_seconds=60, http_status=503)]),
+            "fake-anthropic": FakeAgentAdapter(),
+        }
+        runner = MissionRunner(store, gateway, self.github, adapters,
+                               self.profile, clock=lambda: now[0])
+        runner.create("m46", REPO, 16)
+        result = runner.run("m46")
+        self.assertEqual(result["state"], "IN_PROGRESS")
+        self.assertIn("http_status=503", result["blocked_reason"])
+        self.assertEqual(result["next_available_at"], 1060.0)
+        self.assertEqual(len(self.github.prs), 0)
+        now[0] = 1061.0
+        result = runner.resume("m46")
+        self.assertEqual(len(self.github.prs), 1)  # retomou e abriu PR
+        self.assertEqual(
+            gateway.get_channel("fake-google", now=now[0]).status.value,
+            "HEALTHY")
+        store.close()
+
     def test_budget_ceiling_escalates_in_review(self):
         self.runner.create("m4", REPO, 16, max_requests=1)
         result = self.runner.run("m4")

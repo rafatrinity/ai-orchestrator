@@ -2,59 +2,81 @@
   "verdict": "APPROVED",
   "author_family": "anthropic",
   "reviewer_family": "openai",
-  "round": 4,
+  "round": 6,
   "docs_sync": "SYNCED",
-  "head_sha": "1ce1dbfd80622ef5c6fe319d123f1eebfa811dc1",
+  "head_sha": "f2f62b28106a2c256716a900c1b776951c2f7aef",
   "items": [
     {
       "id": "REV-001",
       "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "teto tool-loop por lote furava MAX_TOOL_CALLS",
-      "suggested_fix": "teto por operação",
+      "category": "transient",
+      "location": "orchestrator/providers.py",
+      "description": "503 transitório virava error sem status e matava missão de canal único",
+      "suggested_fix": "outcome transient + cooldown + half-open na retomada mesma missão, http_status registrado",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
+      "commit_sha": "98cb7964107ac5fdbae2ddf02e239ee9d74783af"
     },
     {
       "id": "REV-002",
       "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "read_file seguia symlink",
-      "suggested_fix": "O_NOFOLLOW por componente",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "half-open aceitava leases concorrentes até concurrency_limit (stampede pós-cooldown, probe concorrente)",
+      "suggested_fix": "half-open exclusivo atômico: zero leases ativas, lease marcada half_open+snapshot (schema v8), probe recusa half-open em voo",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
+      "commit_sha": "ecbaee965435edb979c26e4a52b8558116ab5ab8"
     },
     {
       "id": "REV-003",
       "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "gitlink apagado/convertido em silêncio",
-      "suggested_fix": "placeholder+preservação, remoção bloqueia",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "resultado de lease anterior ao rearm podia reabilitar/estender/crashar (sucesso avulso levantava e fazia rollback da lease)",
+      "suggested_fix": "época por snapshot: resultado velho descartado sem crash nem sobrescrever (auth/quota só apertam), authorize_call recusa época rearmada",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "3c83acb7b5e938cf621a7ce26a810a303f646d6c"
+      "commit_sha": "ecbaee965435edb979c26e4a52b8558116ab5ab8"
     },
     {
-      "id": "REV-004",
+      "id": "REV-009",
       "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "list_files truncava em silêncio e OSError de corrida vazava",
-      "suggested_fix": "truncated/reason + OSError iteração/is_dir explícito",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "probe velho sem fencing de snapshot: cooldown novo rearmado em voo e já vencido aceitava resultado do probe antigo (reabilitar/rearmar sobre época nova)",
+      "suggested_fix": "record_probe_result confere breaker_cooldown_until da lease contra o cooldown vigente; divergente/ausente descarta sem sobrescrever",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "9b925c79f37bbcbbd96dfeac8a7ed92fa7744660"
+      "commit_sha": "91e38eb46cf236e6529eb5bbf4add666b641ca6e"
     },
     {
-      "id": "REV-005",
+      "id": "REV-010",
       "severity": "BLOCKER",
-      "category": "pre-missao",
-      "location": "orchestrator/harness.py",
-      "description": "conteúdo no placeholder gitlink + TOCTOU troca por symlink entre conferir e listar",
-      "suggested_fix": "conteúdo bloqueia; checagem por fd O_DIRECTORY|O_NOFOLLOW dir_fd + scandir(fd)",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "fencing por snapshot de timestamp colide: rearm com mesmo cooldown_until aceitava resultado de probe/half-open da época anterior",
+      "suggested_fix": "época monotônica breaker_epoch (schema v9) como fencing token na lease; transição/rearm incrementa mesmo com timestamp idêntico; teste de colisão",
       "disposition": "FIXED_IN_PR",
-      "commit_sha": "1ce1dbfd80622ef5c6fe319d123f1eebfa811dc1"
+      "commit_sha": "c737f9e960851084f59cc7c8dcf37ad97a8118e8"
+    },
+    {
+      "id": "REV-011",
+      "severity": "BLOCKER",
+      "category": "concurrency",
+      "location": "orchestrator/providers.py",
+      "description": "timeout que rearma não incrementava breaker_epoch com status/cooldown_until idênticos (colisão de timestamp); probe timeout abaixo do limiar nem rearmava",
+      "suggested_fix": "rearm por timeout (limiar ou falha de probe) incrementa época como quota/transient/auth; evidência rodada 6: teste público reproduzível (leases HEALTHY, limiar preparado, quota concorrente, timeout/sucesso de época anterior descartados, probe timeout com colisão exata de timestamp), sem mudança de lógica",
+      "disposition": "FIXED_IN_PR",
+      "commit_sha": "f2f62b28106a2c256716a900c1b776951c2f7aef"
     }
-  ]
+  ],
+  "round_cap_exception": {
+    "authorized_by": "Rafael",
+    "date": "2027-01-01",
+    "reason": "rodada extra só para teste público reproduzível da colisão de timeout (REV-011), sem mudança de lógica",
+    "ref": "decisão do owner em 2027-01-01 (rodada extra só teste público)",
+    "max_round": 6,
+    "evidence": {
+      "type": "github_issue_comment",
+      "pr_number": 47,
+      "comment_id": 8273100095
+    }
+  }
 }

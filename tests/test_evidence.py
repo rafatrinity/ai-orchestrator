@@ -422,7 +422,7 @@ class ReviewRoundStoreTest(unittest.TestCase):
         rounds = self.store.review_rounds("o/r", 13)
         self.assertEqual([(r["round"], r["head_sha"]) for r in rounds],
                          [(1, FIXED)])
-        self.assertEqual(self.store.schema_version, 7)
+        self.assertEqual(self.store.schema_version, 9)
 
 
 if __name__ == "__main__":
