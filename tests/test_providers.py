@@ -410,28 +410,80 @@ class ProviderGatewayTest(unittest.TestCase):
         # REV-011: timeout que rearma incrementa a época mesmo com
         # status/cooldown_until idênticos (colisão de timestamp),
         # simétrico a quota/transient/auth.
-        self._register("timeout-collide-api")
-        self._record("timeout-collide-api", "quota",
-                     retry_after_seconds=60)
-        epoch_a = self.gateway.get_channel(
+        # Sequência pública reproduzível (rodada 6): leases normais
+        # em HEALTHY, falhas de latência preparando o limiar, quota
+        # de lease concorrente rearmando, timeout/sucesso de leases
+        # da época anterior descartados sem reabilitar, e probe
+        # timeout rearmando com colisão exata de timestamp. A
+        # colisão usa arredondamento de float (now + 1.0 == now em
+        # 1e16) com cooldown de latência de 1s: o candidate do
+        # rearm é idêntico ao cooldown_until vigente e o status
+        # segue COOLDOWN_QUOTA — só a época distingue.
+        self.now = 1e16
+        self.assertEqual(self.now + 1.0, self.now)
+        gateway = ProviderGateway(
+            self.store,
+            clock=lambda: self.now,
+            latency_failure_threshold=3,
+            latency_cooldown_seconds=1.0,
+        )
+        gateway.register_channel(
+            "timeout-collide-api", provider="google", model="gemini",
+            channel="api", family="google",
+            capabilities=("code", "review"), concurrency_limit=6)
+        leases = [gateway.acquire("code") for _ in range(5)]
+        for sel in leases:
+            self.assertTrue(sel.available)
+            self.assertEqual(sel.channel.channel_id,
+                             "timeout-collide-api")
+            self.assertEqual(sel.channel.status,
+                             ProviderStatus.HEALTHY)
+        epoch_healthy = gateway.get_channel(
             "timeout-collide-api").breaker_epoch
-        self.now = 1060.0  # cooldown vencido
-        # Rearm por timeout em ts=760: candidate 760+300=1060
-        # colide com o cooldown_until vigente e o status segue
-        # COOLDOWN_QUOTA — só a época distingue. (Via API pública o
-        # guard do probe barra ts anterior ao vencimento; a lógica
-        # de bump é exercitada direto, como os testes de lease SQL.)
-        with self.gateway._write():
-            row = self.gateway._require_row("timeout-collide-api")
-            result = self.gateway._apply_outcome(
-                row, "timeout", None, 760.0)
+        # Duas falhas de latência: abaixo do limiar (3), HEALTHY e
+        # época intacta — leases concorrentes seguem válidas.
+        for sel in leases[:2]:
+            result = gateway.record_outcome(
+                "timeout-collide-api", "timeout", lease_id=sel.lease_id)
+            self.assertEqual(result.status, ProviderStatus.HEALTHY)
+        channel = gateway.get_channel("timeout-collide-api")
+        self.assertEqual(channel.consecutive_latency_failures, 2)
+        self.assertEqual(channel.breaker_epoch, epoch_healthy)
+        # Quota de lease concorrente rearma: cooldown vence em now.
+        result = gateway.record_outcome(
+            "timeout-collide-api", "quota",
+            retry_after_seconds=0, lease_id=leases[2].lease_id)
         self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
-        self.assertEqual(result.cooldown_until, 1060.0)
-        channel = self.gateway.get_channel("timeout-collide-api")
-        self.assertGreater(channel.breaker_epoch, epoch_a)
+        self.assertEqual(result.cooldown_until, self.now)
+        epoch_quota = gateway.get_channel(
+            "timeout-collide-api").breaker_epoch
+        self.assertGreater(epoch_quota, epoch_healthy)
+        # Timeout e sucesso de leases da época anterior: descartados
+        # sem mudar status/cooldown/falhas/época — sucesso velho não
+        # reabilita o canal.
+        for sel, outcome in ((leases[3], "timeout"),
+                             (leases[4], "success")):
+            result = gateway.record_outcome(
+                "timeout-collide-api", outcome, lease_id=sel.lease_id)
+            self.assertEqual(result.status,
+                             ProviderStatus.COOLDOWN_QUOTA)
+            self.assertEqual(result.cooldown_until, self.now)
+            channel = gateway.get_channel("timeout-collide-api")
+            self.assertEqual(channel.consecutive_latency_failures, 2)
+            self.assertEqual(channel.breaker_epoch, epoch_quota)
+        # Probe timeout atinge o limiar e rearma com candidate
+        # now + 1.0 == now: status/cooldown idênticos, época sobe.
+        lease = gateway.acquire_probe("timeout-collide-api")
+        result = gateway.record_probe_result(
+            lease, success=False, failure_outcome="timeout")
+        self.assertEqual(result.status, ProviderStatus.COOLDOWN_QUOTA)
+        self.assertEqual(result.cooldown_until, self.now)
+        channel = gateway.get_channel("timeout-collide-api")
+        self.assertEqual(channel.consecutive_latency_failures, 3)
+        self.assertGreater(channel.breaker_epoch, epoch_quota)
         # Probe novo sobre a época nova fecha normalmente.
-        fresh = self.gateway.acquire_probe("timeout-collide-api")
-        result = self.gateway.record_probe_result(fresh, success=True)
+        fresh = gateway.acquire_probe("timeout-collide-api")
+        result = gateway.record_probe_result(fresh, success=True)
         self.assertEqual(result.status, ProviderStatus.HEALTHY)
 
         # Probe timeout abaixo do limiar de latência também rearma:
